@@ -1,85 +1,48 @@
 <h1 align="center">Deck Controller</h1>
 
 <p align="center">
-  <strong>Use your Steam Deck as a native Bluetooth Xbox controller &amp; mouse for Windows — right from Quick Settings, with zero Decky Loader.</strong>
+  Use your Steam Deck as a native Bluetooth Xbox controller &amp; mouse for Windows. No Decky Loader.
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.es.md">Español</a> · <a href="#install">Install</a> · <a href="#screenshots">Screenshots</a> · <a href="docs/preview.mp4">HD 60fps Video</a>
+  <a href="README.md">English</a> · <a href="README.es.md">Español</a> · <a href="#install">Install</a> · <a href="#install-with-an-llm">Install with AI</a> · <a href="docs/preview.mp4">HD Video</a>
 </p>
 
 <p align="center">
   <a href="docs/preview.mp4">
-    <img src="docs/images/preview.gif" alt="Deck Controller Motion Preview" width="100%" />
+    <img src="docs/images/preview.gif" alt="Deck Controller Preview" width="100%" />
   </a>
 </p>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/SteamOS-LCD%20%26%20OLED-1a9fff?style=flat-square" alt="SteamOS" />
-  <img src="https://img.shields.io/badge/Decky%20Loader-Not%20Required-10e88a?style=flat-square" alt="No Decky Loader" />
-  <img src="https://img.shields.io/badge/Windows%2011%20%2F%2010-Native%20XInput-0078d4?style=flat-square" alt="Windows XInput" />
-  <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT" />
-</p>
-
----
-
-### Why you'll love it
-
-- **Zero Decky Loader** — Lives natively inside **Quick Settings (`⋯` → ⚙)** and **`STEAM` → Settings → Bluetooth**, survives SteamOS updates, and navigates 100% with your D-pad & **`A`** button.
-- **True plug-and-play on Windows** — Shows up as a real **Xbox Wireless Controller** (native XInput + graduated rumble) *and* a **dual-trackpad mouse** (right pad = cursor + left-click, left pad = scroll + right-click) with zero extra Windows drivers.
-- **Wired-like latency, all-day battery** — Single-packet BT queue (`< 1 ms` buffering), `4W` TDP cap, and `200 MHz` GPU lock while connected — everything restores automatically when you exit.
-- **Smart dimmed display (AOD)** — Auto-dims after connecting to show a faint neon battery ring, live HD artwork of whatever PC game you're playing, and a subtle `Hold (•••) 2s to exit` hint.
-- **Speaks your language** — Automatically matches your Steam Deck UI language (EN, ES, FR, DE, PT, IT).
-
----
+<br />
 
 ## Install
 
-Switch your Steam Deck to **Desktop Mode**, open **Konsole**, and run:
+**1. Install on your Steam Deck** — switch to **Desktop Mode**, open **Konsole**, and run:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/yeguacelestial/deck-controller/main/install.sh | bash
 ```
 
-> Make sure you have a SteamOS password set first (`passwd` in Konsole if you've never set one). After installing, return to **Gaming Mode** (or reboot once if it's your first time enabling local CEF).
+<sub>Requires a SteamOS password (run <code>passwd</code> in Konsole if you haven't set one). Return to <strong>Gaming Mode</strong> when done.</sub>
 
-### Pair once, then it's one toggle
+<br />
 
-1. Open **`⋯` → Quick Settings (⚙)** → select **`Pair new device`**.
-2. On Windows, go to **Settings → Bluetooth & devices → Add device → `Xbox Wireless Controller`**.
-3. Next time, just flip **`Controller mode`** ON — it reconnects automatically and dims the screen.
-4. Done playing? **Hold `⋯` for 2 seconds** to jump right back to your Steam Deck.
+**2. Pair once**
 
----
+- Open **`⋯` → Quick Settings (⚙) → Pair new device**.
+- On Windows, go to **Bluetooth & devices → Add device → `Xbox Wireless Controller`**.
 
-## Screenshots
+<br />
 
-<table>
-  <tr>
-    <td width="35%" align="center">
-      <img src="docs/images/quick-settings.png" alt="Quick Settings" />
-      <br /><sub><strong>Quick Settings (<code>⋯</code> → ⚙)</strong></sub>
-    </td>
-    <td width="65%" align="center">
-      <img src="docs/images/settings-bluetooth.png" alt="Settings Bluetooth" />
-      <br /><sub><strong>STEAM → Settings → Bluetooth</strong></sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="docs/images/dimmed-aod.png" alt="Dimmed AOD with Game Cover" width="84%" />
-      <br /><sub><strong>Dimmed AOD</strong> — Faint reactive battery ring &amp; live PC game cover</sub>
-    </td>
-  </tr>
-</table>
+**3. Play**
 
----
+- Turn **`Controller mode`** on — it connects automatically and dims the screen.
+- Hold **`⋯`** for **2 seconds** anytime to exit.
 
-## Optional: Show PC Game Covers on Dimmed Screen
+<br />
 
-Want the dimmed screen to show live HD Hero artwork for **any** game you play on Windows (Steam, Game Pass, Epic, GOG, standalone games, emulators)?
-
-On your Windows PC (Python 3.10+), run in PowerShell:
+**Optional — Live PC game covers on the dimmed screen** (Windows PowerShell, Python 3.10+):
 
 ```powershell
 git clone https://github.com/yeguacelestial/deck-controller.git
@@ -87,39 +50,59 @@ cd deck-controller\windows
 powershell -ExecutionPolicy Bypass -File .\install-cover-sync.ps1
 ```
 
-It auto-discovers your Steam Deck on Wi-Fi, runs silently at ~0% CPU, and clears the cover automatically when you close the game.
+<sub>Uninstall from Steam Deck: <code>curl -fsSL https://raw.githubusercontent.com/yeguacelestial/deck-controller/main/uninstall.sh | bash</code></sub>
+
+<br />
+
+## Install with an LLM
+
+Paste this into Claude Code, Cursor, Antigravity, Codex, or any coding agent:
+
+```text
+Install Deck Controller from https://github.com/yeguacelestial/deck-controller on my Steam Deck (no Decky Loader).
+
+1. Connect to my Steam Deck via SSH (ask me for its IP/password if needed) or give me the exact Desktop Mode Konsole command to run:
+   curl -fsSL https://raw.githubusercontent.com/yeguacelestial/deck-controller/main/install.sh | bash
+2. Verify `xbox-link.service` is active and the native Quick Settings / Bluetooth Settings integration is installed.
+3. Ask if I also want live PC game covers on the dimmed screen; if yes, run `windows/install-cover-sync.ps1` on my Windows PC.
+4. Walk me through pairing `Xbox Wireless Controller` in Windows Bluetooth settings and confirm Controller mode works.
+```
+
+<br />
+
+## Screenshots
+
+<br />
+
+<p align="center">
+  <img src="docs/images/quick-settings.png" alt="Quick Settings" width="380" />
+</p>
+<p align="center">
+  <sub>Quick Settings (<code>⋯</code> → ⚙)</sub>
+</p>
+
+<br /><br />
+
+<p align="center">
+  <img src="docs/images/settings-bluetooth.png" alt="STEAM Settings Bluetooth" width="760" />
+</p>
+<p align="center">
+  <sub>STEAM → Settings → Bluetooth</sub>
+</p>
+
+<br /><br />
+
+<p align="center">
+  <img src="docs/images/dimmed-aod.png" alt="Dimmed screen with battery ring and game cover" width="760" />
+</p>
+<p align="center">
+  <sub>Auto-dimmed screen with battery ring, live PC game cover, and exit hint</sub>
+</p>
+
+<br />
 
 ---
 
-<details>
-<summary><strong>Controls &amp; Button Map</strong></summary>
-
-| Input | Function |
-| --- | --- |
-| **Hold `⋯` (2s)** | Exit Controller mode &amp; restore Steam Deck |
-| **Tap dimmed screen** | Temporarily wake screen (7s) |
-| **`STEAM` button** | Xbox Guide |
-| **`R4 / R5 / L4 / L5`** | `A / B / X / Y` |
-| **Right Trackpad** | Mouse cursor + Left-click |
-| **Left Trackpad** | Scroll (with haptics) + Right-click |
-
-</details>
-
-<details>
-<summary><strong>Uninstall</strong></summary>
-
-**Steam Deck:**
-```bash
-curl -fsSL https://raw.githubusercontent.com/yeguacelestial/deck-controller/main/uninstall.sh | bash
-```
-
-**Windows Cover Sync:**
-```powershell
-powershell -ExecutionPolicy Bypass -File .\windows\uninstall-cover-sync.ps1
-```
-
-</details>
-
----
-
-<sub>MIT License · Built on [`jmedina21/deck-as-controller`](https://github.com/jmedina21/deck-as-controller) with Windows-mode Xbox One S HID reference from [`atar-axis/xpadneo`](https://github.com/atar-axis/xpadneo).</sub>
+<p align="center">
+  <sub>MIT License · Built on <a href="https://github.com/jmedina21/deck-as-controller">deck-as-controller</a> and <a href="https://github.com/atar-axis/xpadneo">xpadneo</a></sub>
+</p>
