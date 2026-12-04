@@ -5,13 +5,42 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.es.md">Español</a> · <a href="#install">Install</a> · <a href="#install-with-an-llm">Install with AI</a> · <a href="docs/preview.mp4">HD Video</a>
+  <a href="README.md">English</a> · <a href="README.es.md">Español</a> · <a href="#features">Features</a> · <a href="#install">Install</a> · <a href="#install-with-an-llm">Install with AI</a> · <a href="docs/preview.mp4">HD Video</a>
 </p>
 
 <p align="center">
   <a href="docs/preview.mp4">
     <img src="docs/images/preview.gif" alt="Deck Controller Preview" width="100%" />
   </a>
+</p>
+
+<br />
+
+## Features
+
+### Native Quick Settings
+Lives directly inside **`⋯` → Quick Settings (⚙)** — zero Decky Loader. Navigate with your D-pad &amp; **`A`**, flip **Controller mode** on to reconnect automatically as an Xbox controller + dual-trackpad mouse, and automatically match any of SteamOS's **31 languages**.
+
+<p align="center">
+  <img src="docs/images/quick-settings.png" alt="Native Quick Settings integration" width="100%" />
+</p>
+
+---
+
+### Integrated Bluetooth Settings
+Also built into **`STEAM` → Settings → Bluetooth** with native toggles for **Dimmed game cover**, **Dimmed battery display**, and one-press **Pair new device** discovery as `Xbox Wireless Controller`.
+
+<p align="center">
+  <img src="docs/images/settings-bluetooth.png" alt="STEAM Settings Bluetooth integration" width="100%" />
+</p>
+
+---
+
+### Auto-Dimmed Screen (AOD)
+Dims automatically once connected and lowers power draw (4W TDP cap &amp; 200 MHz GPU lock), displaying a faint reactive battery ring, the live artwork of the game running on your PC, and a **Hold `⋯` 2s** exit hint.
+
+<p align="center">
+  <img src="docs/images/dimmed-aod.png" alt="Auto-dimmed screen with battery ring and live PC game cover" width="100%" />
 </p>
 
 <br />
@@ -63,41 +92,10 @@ Install Deck Controller from https://github.com/yeguacelestial/deck-controller o
 
 1. Connect to my Steam Deck via SSH (ask me for its IP/password if needed) or give me the exact Desktop Mode Konsole command to run:
    curl -fsSL https://raw.githubusercontent.com/yeguacelestial/deck-controller/main/install.sh | bash
-2. Verify `xbox-link.service` is active and the native Quick Settings / Bluetooth Settings integration is installed.
+2. Verify `deck-controller.service` is active and the native Quick Settings / Bluetooth Settings integration is installed.
 3. Ask if I also want live PC game covers on the dimmed screen; if yes, run `windows/install-cover-sync.ps1` on my Windows PC.
 4. Walk me through pairing `Xbox Wireless Controller` in Windows Bluetooth settings and confirm Controller mode works.
 ```
-
-<br />
-
-## Screenshots
-
-<br />
-
-<p align="center">
-  <img src="docs/images/quick-settings.png" alt="Quick Settings" width="380" />
-</p>
-<p align="center">
-  <sub>Quick Settings (<code>⋯</code> → ⚙)</sub>
-</p>
-
-<br /><br />
-
-<p align="center">
-  <img src="docs/images/settings-bluetooth.png" alt="STEAM Settings Bluetooth" width="760" />
-</p>
-<p align="center">
-  <sub>STEAM → Settings → Bluetooth</sub>
-</p>
-
-<br /><br />
-
-<p align="center">
-  <img src="docs/images/dimmed-aod.png" alt="Dimmed screen with battery ring and game cover" width="760" />
-</p>
-<p align="center">
-  <sub>Auto-dimmed screen with battery ring, live PC game cover, and exit hint</sub>
-</p>
 
 <br />
 

@@ -5,13 +5,42 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.es.md">Español</a> · <a href="#instalación">Instalar</a> · <a href="#instalar-con-un-llm">Instalar con IA</a> · <a href="docs/preview.mp4">Video HD</a>
+  <a href="README.md">English</a> · <a href="README.es.md">Español</a> · <a href="#funciones">Funciones</a> · <a href="#instalación">Instalar</a> · <a href="#instalar-con-un-llm">Instalar con IA</a> · <a href="docs/preview.mp4">Video HD</a>
 </p>
 
 <p align="center">
   <a href="docs/preview.mp4">
     <img src="docs/images/preview.gif" alt="Deck Controller Preview" width="100%" />
   </a>
+</p>
+
+<br />
+
+## Funciones
+
+### Quick Settings nativo
+Vive directo en **`⋯` → Quick Settings (⚙)** sin usar Decky Loader. Se navega 100% con la cruceta y **`A`**, reconecta automático a Windows como control Xbox + mouse con ambos trackpads y se adapta a los **31 idiomas** de SteamOS.
+
+<p align="center">
+  <img src="docs/images/quick-settings.png" alt="Integración nativa en Quick Settings" width="100%" />
+</p>
+
+---
+
+### Integrado en Settings → Bluetooth
+También aparece en **`STEAM` → Settings → Bluetooth** con switches nativos para **Portada al atenuar**, **Indicador de batería** y **Emparejar dispositivo** con un toque como `Xbox Wireless Controller`.
+
+<p align="center">
+  <img src="docs/images/settings-bluetooth.png" alt="Integración en Settings Bluetooth" width="100%" />
+</p>
+
+---
+
+### Pantalla atenuada automática (AOD)
+Al conectar atenúa la pantalla y reduce el consumo (4W TDP y GPU a 200 MHz), mostrando un anillo tenue de batería, la portada en vivo del juego abierto en tu PC y el hint **Mantén `⋯` 2s** para salir.
+
+<p align="center">
+  <img src="docs/images/dimmed-aod.png" alt="Pantalla atenuada con anillo de batería y portada del juego" width="100%" />
 </p>
 
 <br />
@@ -63,41 +92,10 @@ Instala Deck Controller desde https://github.com/yeguacelestial/deck-controller 
 
 1. Conéctate a mi Steam Deck por SSH (pídeme la IP y contraseña si las necesitas) o guíame para ejecutar en Konsole (Modo Escritorio):
    curl -fsSL https://raw.githubusercontent.com/yeguacelestial/deck-controller/main/install.sh | bash
-2. Verifica que `xbox-link.service` quede activo y que la integración nativa en Quick Settings y Settings → Bluetooth esté instalada.
+2. Verifica que `deck-controller.service` quede activo y que la integración nativa en Quick Settings y Settings → Bluetooth esté instalada.
 3. Pregúntame si también quiero las portadas de juegos de PC en la pantalla atenuada; si digo que sí, ejecuta `windows/install-cover-sync.ps1` en mi PC con Windows.
 4. Guíame para emparejar `Xbox Wireless Controller` en el Bluetooth de Windows y confirma que Modo control funcione.
 ```
-
-<br />
-
-## Capturas
-
-<br />
-
-<p align="center">
-  <img src="docs/images/quick-settings.png" alt="Quick Settings" width="380" />
-</p>
-<p align="center">
-  <sub>Quick Settings (<code>⋯</code> → ⚙)</sub>
-</p>
-
-<br /><br />
-
-<p align="center">
-  <img src="docs/images/settings-bluetooth.png" alt="STEAM Settings Bluetooth" width="760" />
-</p>
-<p align="center">
-  <sub>STEAM → Settings → Bluetooth</sub>
-</p>
-
-<br /><br />
-
-<p align="center">
-  <img src="docs/images/dimmed-aod.png" alt="Pantalla atenuada con aro de batería y portada" width="760" />
-</p>
-<p align="center">
-  <sub>Pantalla atenuada automática con aro de batería, portada del juego en PC y hint de salida</sub>
-</p>
 
 <br />
 
