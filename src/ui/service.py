@@ -1,0 +1,2108 @@
+#!/usr/bin/env python3
+"""Xbox Link Native Gaming Mode Service (Zero Decky Loader).
+
+Runs quietly as a systemd --user service on SteamOS:
+  1. Hosts local HTTP API & Windows Hero Cover receiver on :17892 (with CORS).
+  2. Supervises the root sdcd Bluetooth Xbox/Trackpad + low-latency power-save daemon.
+  3. Automatically injects a minimalist Glassmorphism Neon 'Xbox Link' switch into
+     Steam Gaming Mode's Quick Access Menu (⋯) and Settings (Bluetooth/Controller),
+     plus the fullscreen dimmed AOD overlay (Game Hero Cover + reactive neon battery ring)
+     directly into Steam's native CEF UI — no Decky Loader, no launching a 'game'!
+"""
+import base64
+import glob
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+DAEMON_CMD = ["/usr/bin/sudo", "-n", "/usr/bin/python3", "-I", "/var/lib/deck-controller/run_daemon.py"]
+CONFIG_DIR = os.path.expanduser("~/.config/deck-controller")
+CONFIG_FILE = os.path.join(CONFIG_DIR, "ui_config.json")
+LOG_FILE = os.path.join(CONFIG_DIR, "service.log")
+COVER_PATH = "/tmp/deck-controller-cover.img"
+HTTP_PORT = 17892
+CEF_JSON_URL = "http://127.0.0.1:8080/json"
+
+WPCTL_GUARD_SECONDS = 45
+WPCTL_STUCK_AFTER = 5.0
+
+
+def log(msg: str):
+    ts = time.strftime("%H:%M:%S")
+    line = f"[{ts}] {msg}"
+    print(line, flush=True)
+    try:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def kill_stuck_wpctl():
+    try:
+        clk = os.sysconf("SC_CLK_TCK")
+        with open("/proc/uptime") as f:
+            uptime = float(f.read().split()[0])
+    except OSError:
+        return
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/comm") as f:
+                if f.read().strip() != "wpctl":
+                    continue
+            with open(f"/proc/{pid}/stat") as f:
+                started = int(f.read().rsplit(")", 1)[1].split()[19]) / clk
+        except (OSError, ValueError, IndexError):
+            continue
+        if uptime - started > WPCTL_STUCK_AFTER:
+            try:
+                os.kill(int(pid), signal.SIGTERM)
+            except OSError:
+                pass
+
+
+def spawn_wpctl_guard():
+    def _run():
+        for _ in range(WPCTL_GUARD_SECONDS):
+            kill_stuck_wpctl()
+            time.sleep(1)
+    threading.Thread(target=_run, daemon=True, name="wpctl-guard").start()
+
+
+def read_battery() -> tuple[int, bool]:
+    try:
+        with open("/sys/class/power_supply/BAT1/capacity") as f:
+            cap = int(f.read().strip())
+        with open("/sys/class/power_supply/BAT1/status") as f:
+            st = f.read().strip()
+        return cap, st == "Charging"
+    except (OSError, ValueError):
+        return 100, False
+
+
+def extract_accent_hex(img_path: str) -> str:
+    """Extract a vibrant neon hex accent color from the game hero cover via GdkPixbuf."""
+    try:
+        import gi
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+        pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(img_path, 96, 60, False)
+        n_ch = pb.get_n_channels()
+        rs = pb.get_rowstride()
+        px = pb.get_pixels()
+        w, h = pb.get_width(), pb.get_height()
+        r_sum = g_sum = b_sum = w_sum = 0.0
+        for y in range(h):
+            row = y * rs
+            for x in range(w):
+                i = row + x * n_ch
+                r, g, b = px[i], px[i + 1], px[i + 2]
+                mx, mn = max(r, g, b), min(r, g, b)
+                sat = (mx - mn) / 255.0
+                if mx > 55 and sat > 0.22:
+                    wt = sat * (mx / 255.0)
+                    r_sum += r * wt
+                    g_sum += g * wt
+                    b_sum += b * wt
+                    w_sum += wt
+        if w_sum > 0.1:
+            ar = min(1.0, (r_sum / w_sum) / 255.0 * 1.15)
+            ag = min(1.0, (g_sum / w_sum) / 255.0 * 1.15)
+            ab = min(1.0, (b_sum / w_sum) / 255.0 * 1.15)
+            m = max(ar, ag, ab, 0.01)
+            if m < 0.80:
+                k = 0.88 / m
+                ar, ag, ab = min(1.0, ar * k), min(1.0, ag * k), min(1.0, ab * k)
+            return f"#{int(ar * 255):02x}{int(ag * 255):02x}{int(ab * 255):02x}"
+    except Exception:
+        pass
+    return "#10e88a"
+
+
+class BacklightManager:
+    def __init__(self):
+        paths = sorted(glob.glob("/sys/class/backlight/*/brightness"))
+        self.path = paths[0] if paths else None
+        self.max_brightness = 65535
+        if self.path:
+            mp = os.path.join(os.path.dirname(self.path), "max_brightness")
+            try:
+                with open(mp) as f:
+                    self.max_brightness = max(1, int(f.read().strip()))
+            except (OSError, ValueError):
+                pass
+        self.saved: int | None = None
+        self.dimmed = False
+
+    def _read(self) -> int | None:
+        if not self.path:
+            return None
+        try:
+            with open(self.path) as f:
+                return int(f.read().strip())
+        except (OSError, ValueError):
+            return None
+
+    def _write(self, val: int):
+        if not self.path:
+            return
+        try:
+            with open(self.path, "w") as f:
+                f.write(str(max(0, int(val))))
+        except OSError:
+            pass
+
+    def dim(self, full_off: bool = False):
+        if not self.path:
+            return
+        if not self.dimmed:
+            cur = self._read()
+            if cur is not None and cur > 0:
+                self.saved = cur
+        if full_off:
+            self._write(0)
+        else:
+            aod = max(1, int(self.max_brightness * 0.012))
+            if self.saved is not None:
+                aod = min(aod, max(1, self.saved // 2))
+            self._write(aod)
+        self.dimmed = True
+
+    def restore(self):
+        if not self.path or not self.dimmed:
+            return
+        val = self.saved if (self.saved is not None and self.saved > 0) else 20000
+        self._write(val)
+        self.dimmed = False
+
+
+class XboxLinkManager:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.cfg = self._load_cfg()
+        self.backlight = BacklightManager()
+        self.proc: subprocess.Popen | None = None
+        self.inhibit_proc: subprocess.Popen | None = None
+        self.enabled = False
+        self.state = "off"       # off | starting | pairing | reconnecting | connected | idle | error
+        self.host = ""
+        self.hosts: list[dict] = self._load_hosts()
+        self.screen_off = False
+        self.error = ""
+        self.game_title = ""
+        self.game_cover_ver = 0
+        self.game_accent = "#10e88a"
+        self.has_cover = False
+        self.dim_timer: threading.Timer | None = None
+        self.on_change_cb = None
+
+    def _load_cfg(self) -> dict:
+        defaults = {"auto_screen_off": True, "aod_battery": True, "aod_game_cover": True}
+        try:
+            with open(CONFIG_FILE) as f:
+                saved = json.load(f)
+            return {**defaults, **{k: v for k, v in saved.items() if k in defaults}}
+        except (OSError, ValueError):
+            return defaults
+
+    def _save_cfg(self):
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        with open(CONFIG_FILE, "w") as f:
+            json.dump(self.cfg, f)
+
+    def _load_hosts(self) -> list[dict]:
+        try:
+            with open(os.path.join(CONFIG_DIR, "hosts.json")) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return []
+
+    def _notify(self):
+        cb = self.on_change_cb
+        if cb:
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def snapshot(self) -> dict:
+        pct, chg = read_battery()
+        with self.lock:
+            return {
+                "enabled": self.enabled,
+                "state": self.state,
+                "host": self.host,
+                "hosts": self.hosts,
+                "screen_off": self.screen_off,
+                "error": self.error,
+                "battery": pct,
+                "charging": chg,
+                "auto_screen_off": bool(self.cfg.get("auto_screen_off", True)),
+                "aod_battery": bool(self.cfg.get("aod_battery", True)),
+                "aod_game_cover": bool(self.cfg.get("aod_game_cover", True)),
+                "has_cover": self.has_cover,
+                "game_title": self.game_title,
+                "game_cover_ver": self.game_cover_ver,
+                "game_accent": self.game_accent,
+            }
+
+    def _cancel_dim_timer(self):
+        if self.dim_timer is not None:
+            self.dim_timer.cancel()
+            self.dim_timer = None
+
+    def _apply_screen_off(self, turn_off: bool):
+        self._cancel_dim_timer()
+        self.screen_off = turn_off
+        if turn_off:
+            full_off = not bool(self.cfg.get("aod_battery", True))
+            self.backlight.dim(full_off=full_off)
+        else:
+            self.backlight.restore()
+        self._notify()
+
+    def _start_inhibit(self):
+        if self.inhibit_proc and self.inhibit_proc.poll() is None:
+            return
+        try:
+            self.inhibit_proc = subprocess.Popen(
+                ["systemd-inhibit", "--what=idle:sleep", "--who=Deck controller",
+                 "--why=Steam Deck actuando como control Xbox Bluetooth", "sleep", "infinity"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            pass
+
+    def _stop_inhibit(self):
+        if self.inhibit_proc:
+            try:
+                self.inhibit_proc.terminate()
+                self.inhibit_proc.wait(timeout=2)
+            except Exception:
+                try:
+                    self.inhibit_proc.kill()
+                except Exception:
+                    pass
+            self.inhibit_proc = None
+
+    def start(self, pair: bool = False):
+        with self.lock:
+            if self.enabled and self.proc and self.proc.poll() is None:
+                if pair:
+                    self._send_locked({"cmd": "pair"})
+                return
+            self.enabled = True
+            self.state = "starting"
+            self.error = ""
+            self.screen_off = False
+        self._notify()
+        self._start_inhibit()
+        cmd = list(DAEMON_CMD) + ["--profile", "xbox_elite"]
+        if not self.cfg.get("auto_screen_off", True):
+            cmd.append("--no-screen-off")
+        log("Starting sdcd Xbox controller daemon (from Gaming Mode switch)")
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, bufsize=1,
+        )
+        with self.lock:
+            self.proc = proc
+        spawn_wpctl_guard()
+        threading.Thread(target=self._read_stdout, args=(proc, pair), daemon=True).start()
+        threading.Thread(target=self._read_stderr, args=(proc,), daemon=True).start()
+
+    def stop(self):
+        with self.lock:
+            self._cancel_dim_timer()
+            proc = self.proc
+            self.proc = None
+            self.enabled = False
+            self.state = "off"
+            self.host = ""
+            self.screen_off = False
+            self.error = ""
+        self.backlight.restore()
+        self._notify()
+        if proc and proc.poll() is None:
+            try:
+                if proc.stdin:
+                    proc.stdin.write(json.dumps({"cmd": "stop"}) + "\n")
+                    proc.stdin.flush()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+        try:
+            subprocess.run(list(DAEMON_CMD) + ["--restore"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            spawn_wpctl_guard()
+        except Exception:
+            pass
+        self._stop_inhibit()
+        with self.lock:
+            self.hosts = self._load_hosts()
+        self._notify()
+        log("Stopped sdcd and restored Steam Deck to normal.")
+
+    def _send_locked(self, msg: dict):
+        proc = self.proc
+        if proc and proc.poll() is None and proc.stdin:
+            try:
+                proc.stdin.write(json.dumps(msg) + "\n")
+                proc.stdin.flush()
+            except OSError:
+                pass
+
+    def send_cmd(self, msg: dict):
+        with self.lock:
+            self._send_locked(msg)
+
+    def wake_temporarily(self, seconds: float = 7.0):
+        with self.lock:
+            if not self.enabled or not self.screen_off:
+                return
+            self._apply_screen_off(False)
+            if self.state == "connected":
+                self._send_locked({"cmd": "screen"})
+                if self.cfg.get("auto_screen_off", True):
+                    def _redim():
+                        with self.lock:
+                            if self.enabled and self.state == "connected" and not self.screen_off:
+                                self._send_locked({"cmd": "screen"})
+                    self.dim_timer = threading.Timer(seconds, _redim)
+                    self.dim_timer.daemon = True
+                    self.dim_timer.start()
+
+    def toggle_screen(self):
+        with self.lock:
+            if not self.enabled:
+                return
+            if self.state == "connected":
+                self._send_locked({"cmd": "screen"})
+            else:
+                self._apply_screen_off(not self.screen_off)
+
+    def set_option(self, key: str, val: bool):
+        if key not in ("auto_screen_off", "aod_battery", "aod_game_cover"):
+            return
+        with self.lock:
+            self.cfg[key] = bool(val)
+            self._save_cfg()
+            if key == "auto_screen_off" and self.enabled:
+                self._send_locked({"cmd": "options", "screen_off": bool(val)})
+            if key == "aod_battery" and self.screen_off:
+                self.backlight.dim(full_off=not bool(val))
+        self._notify()
+
+    def forget_all(self):
+        with self.lock:
+            for h in list(self.hosts):
+                addr = h.get("address")
+                if addr:
+                    self._send_locked({"cmd": "forget", "address": addr})
+            self._send_locked({"cmd": "pair"})
+
+    def set_cover(self, title: str, raw: bytes | None):
+        if not raw:
+            try:
+                if os.path.exists(COVER_PATH):
+                    os.remove(COVER_PATH)
+            except OSError:
+                pass
+            with self.lock:
+                self.has_cover = False
+                self.game_title = ""
+                self.game_accent = "#10e88a"
+                self.game_cover_ver += 1
+            self._notify()
+            log("Game cover cleared.")
+            return
+        tmp = COVER_PATH + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(raw)
+        os.replace(tmp, COVER_PATH)
+        accent = extract_accent_hex(COVER_PATH)
+        with self.lock:
+            self.has_cover = True
+            self.game_title = title
+            self.game_accent = accent
+            self.game_cover_ver += 1
+        self._notify()
+        log(f"Game cover updated: '{title}' accent={accent} ({len(raw)}B)")
+
+    def _read_stdout(self, proc: subprocess.Popen, pair_on_ready: bool):
+        assert proc.stdout is not None
+        pair_sent = False
+        for line in proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            kind = ev.get("type")
+            if kind == "state":
+                with self.lock:
+                    if self.proc is not proc:
+                        return
+                    prev = self.state
+                    self.state = ev.get("state", "idle")
+                    self.host = ev.get("host", "")
+                    self.hosts = ev.get("hosts", self.hosts)
+                    self.error = ""
+                    if pair_on_ready and not pair_sent and self.state in ("idle", "reconnecting"):
+                        self._send_locked({"cmd": "pair"})
+                        pair_sent = True
+                    elif self.state == "pairing":
+                        pair_sent = True
+
+                    if self.state == "connected":
+                        want_off = bool(ev.get("screen_off", False))
+                        if want_off and not self.screen_off:
+                            if prev != "connected":
+                                # Short 1.5s grace delay so user sees "Conectado" then smoothly dims!
+                                self._cancel_dim_timer()
+                                def _do_dim():
+                                    with self.lock:
+                                        if self.enabled and self.state == "connected":
+                                            self._apply_screen_off(True)
+                                self.dim_timer = threading.Timer(1.5, _do_dim)
+                                self.dim_timer.daemon = True
+                                self.dim_timer.start()
+                            else:
+                                self._apply_screen_off(True)
+                        elif not want_off and self.screen_off:
+                            self._apply_screen_off(False)
+                    else:
+                        if self.screen_off:
+                            self._apply_screen_off(False)
+                self._notify()
+            elif kind == "error":
+                with self.lock:
+                    self.error = ev.get("message", "Error")
+                self._notify()
+            elif kind == "stopped":
+                reason = ev.get("reason", "")
+                if reason == "stopped from the Deck":
+                    threading.Thread(target=self.stop, daemon=True).start()
+                    return
+                elif reason.startswith("error"):
+                    with self.lock:
+                        self.error = reason
+                        self.state = "error"
+                    self.backlight.restore()
+                    self._notify()
+        proc.wait()
+        with self.lock:
+            if self.proc is proc:
+                self.proc = None
+                if self.enabled and self.state != "error":
+                    self.enabled = False
+                    self.state = "off"
+                self.screen_off = False
+        self.backlight.restore()
+        self._notify()
+
+    def _read_stderr(self, proc: subprocess.Popen):
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            log("sdcd: " + line.rstrip())
+
+
+# ---------------- Minimal Pure-Stdlib CEF CDP Client ----------------
+
+def cdp_eval(ws_url: str, expression: str):
+    rest = ws_url.split("://", 1)[1]
+    hostport, path = rest.split("/", 1)
+    host, port = hostport.split(":")
+    s = socket.create_connection((host, int(port)), timeout=3)
+    try:
+        key = base64.b64encode(os.urandom(16)).decode()
+        s.sendall((
+            f"GET /{path} HTTP/1.1\r\n"
+            f"Host: {hostport}\r\n"
+            f"Upgrade: websocket\r\n"
+            f"Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            f"Sec-WebSocket-Version: 13\r\n\r\n"
+        ).encode())
+        resp = b""
+        while b"\r\n\r\n" not in resp:
+            chunk = s.recv(4096)
+            if not chunk:
+                return None
+            resp += chunk
+        payload = json.dumps({
+            "id": 1,
+            "method": "Runtime.evaluate",
+            "params": {"expression": expression, "returnByValue": True},
+        }).encode()
+        mask = os.urandom(4)
+        hdr = bytearray([0x81])
+        n = len(payload)
+        if n < 126:
+            hdr.append(0x80 | n)
+        elif n < 65536:
+            hdr.append(0x80 | 126)
+            hdr.extend(struct.pack("!H", n))
+        else:
+            hdr.append(0x80 | 127)
+            hdr.extend(struct.pack("!Q", n))
+        hdr.extend(mask)
+        s.sendall(bytes(hdr) + bytes(b ^ mask[i & 3] for i, b in enumerate(payload)))
+
+        def exact(k):
+            out = bytearray()
+            while len(out) < k:
+                c = s.recv(k - len(out))
+                if not c:
+                    raise EOFError()
+                out.extend(c)
+            return bytes(out)
+
+        for _ in range(12):
+            h = exact(2)
+            ln = h[1] & 0x7F
+            if ln == 126:
+                ln = struct.unpack("!H", exact(2))[0]
+            elif ln == 127:
+                ln = struct.unpack("!Q", exact(8))[0]
+            data = exact(ln)
+            if (h[0] & 0x0F) == 1:
+                msg = json.loads(data.decode("utf-8", errors="replace"))
+                if msg.get("id") == 1:
+                    return msg.get("result", {}).get("result", {}).get("value")
+    finally:
+        s.close()
+    return None
+
+
+# ---------------- Injected Native Gaming Mode UI (QuickAccess + Settings + AOD) ----------------
+
+I18N_JS = r"""
+  const I18N = {
+    en: {
+      section: "Deck controller",
+      main: "Controller mode",
+      mainDesc: "Use Steam Deck as a Bluetooth Xbox controller for PC",
+      cover: "Dimmed game cover",
+      coverDesc: "Show current PC game artwork on dimmed screen",
+      aod: "Dimmed battery display",
+      aodDesc: "Show faint battery ring instead of turning screen completely off",
+      pair: "Pair new device",
+      pairDesc: "Make Steam Deck discoverable as Xbox Wireless Controller",
+      pairBtn: "Pair",
+      connected: "Connected",
+      connecting: "Connecting...",
+      pairing: "Pairing (3 min)...",
+      starting: "Starting...",
+      readyPair: "Ready to pair in Windows (Xbox Wireless Controller)",
+      error: "Error",
+      actToggle: "Toggle",
+      actPair: "Pair",
+      dim: "Dim",
+      disconnect: "Disconnect",
+      exitPre: "Hold",
+      exitPost: "2s to exit controller mode",
+    },
+    es: {
+      section: "Deck controller",
+      main: "Modo control",
+      mainDesc: "Usar Steam Deck como control Xbox Bluetooth para PC",
+      cover: "Portada al atenuar",
+      coverDesc: "Mostrar portada del juego de PC en la pantalla atenuada",
+      aod: "Indicador de batería",
+      aodDesc: "Mostrar anillo tenue de batería en lugar de apagar por completo",
+      pair: "Emparejar dispositivo",
+      pairDesc: "Hacer visible el Steam Deck como Xbox Wireless Controller",
+      pairBtn: "Emparejar",
+      connected: "Conectado",
+      connecting: "Conectando...",
+      pairing: "Emparejando (3 min)...",
+      starting: "Iniciando...",
+      readyPair: "Listo para emparejar en Windows (Xbox Wireless Controller)",
+      error: "Error",
+      actToggle: "Alternar",
+      actPair: "Emparejar",
+      dim: "Atenuar",
+      disconnect: "Desconectar",
+      exitPre: "Mantén",
+      exitPost: "2s para salir de modo control",
+    },
+    fr: {
+      section: "Deck controller",
+      main: "Mode manette",
+      mainDesc: "Utiliser le Steam Deck comme manette Xbox Bluetooth pour PC",
+      cover: "Jaquette en veille",
+      coverDesc: "Afficher l'illustration du jeu PC sur l'écran atténué",
+      aod: "Indicateur de batterie",
+      aodDesc: "Afficher l'anneau de batterie au lieu d'éteindre l'écran",
+      pair: "Associer un appareil",
+      pairDesc: "Rendre le Steam Deck visible en tant que Xbox Wireless Controller",
+      pairBtn: "Associer",
+      connected: "Connecté",
+      connecting: "Connexion...",
+      pairing: "Association (3 min)...",
+      starting: "Démarrage...",
+      readyPair: "Prêt à associer sous Windows (Xbox Wireless Controller)",
+      error: "Erreur",
+      actToggle: "Basculer",
+      actPair: "Associer",
+      dim: "Atténuer",
+      disconnect: "Déconnecter",
+      exitPre: "Maintenir",
+      exitPost: "2s pour quitter le mode manette",
+    },
+    de: {
+      section: "Deck controller",
+      main: "Controller-Modus",
+      mainDesc: "Steam Deck als Bluetooth-Xbox-Controller für PC verwenden",
+      cover: "Spielcover im Ruhemodus",
+      coverDesc: "Aktuelles PC-Spielcover auf gedimmtem Bildschirm anzeigen",
+      aod: "Akkuanzeige (AOD)",
+      aodDesc: "Dezenter Akkuring statt komplett ausgeschaltetem Bildschirm",
+      pair: "Neues Gerät koppeln",
+      pairDesc: "Steam Deck als Xbox Wireless Controller sichtbar machen",
+      pairBtn: "Koppeln",
+      connected: "Verbunden",
+      connecting: "Verbinden...",
+      pairing: "Koppeln (3 Min.)...",
+      starting: "Startet...",
+      readyPair: "Bereit zum Koppeln in Windows (Xbox Wireless Controller)",
+      error: "Fehler",
+      actToggle: "Umschalten",
+      actPair: "Koppeln",
+      dim: "Dimmen",
+      disconnect: "Trennen",
+      exitPre: "",
+      exitPost: "2s halten zum Beenden",
+    },
+    pt: {
+      section: "Deck controller",
+      main: "Modo controle",
+      mainDesc: "Usar o Steam Deck como controle Xbox Bluetooth para PC",
+      cover: "Capa na tela esmaecida",
+      coverDesc: "Mostrar arte do jogo de PC na tela esmaecida",
+      aod: "Indicador de bateria",
+      aodDesc: "Mostrar anel suave de bateria em vez de desligar a tela",
+      pair: "Parear dispositivo",
+      pairDesc: "Tornar o Steam Deck visível como Xbox Wireless Controller",
+      pairBtn: "Parear",
+      connected: "Conectado",
+      connecting: "Conectando...",
+      pairing: "Pareando (3 min)...",
+      starting: "Iniciando...",
+      readyPair: "Pronto para parear no Windows (Xbox Wireless Controller)",
+      error: "Erro",
+      actToggle: "Alternar",
+      actPair: "Parear",
+      dim: "Esmaecer",
+      disconnect: "Desconectar",
+      exitPre: "Segure",
+      exitPost: "2s para sair do modo controle",
+    },
+    it: {
+      section: "Deck controller",
+      main: "Modalità controller",
+      mainDesc: "Usa Steam Deck come controller Xbox Bluetooth per PC",
+      cover: "Copertina in attenuazione",
+      coverDesc: "Mostra copertina del gioco PC sullo schermo attenuato",
+      aod: "Indicatore batteria",
+      aodDesc: "Mostra anello batteria tenue invece di spegnere lo schermo",
+      pair: "Associa dispositivo",
+      pairDesc: "Rendi Steam Deck visibile come Xbox Wireless Controller",
+      pairBtn: "Associa",
+      connected: "Connesso",
+      connecting: "Connessione...",
+      pairing: "Associazione (3 min)...",
+      starting: "Avvio...",
+      readyPair: "Pronto per l'associazione in Windows (Xbox Wireless Controller)",
+      error: "Errore",
+      actToggle: "Attiva/Disattiva",
+      actPair: "Associa",
+      dim: "Attenua",
+      disconnect: "Disconnetti",
+      exitPre: "Tieni premuto",
+      exitPost: "2s per uscire",
+    },
+  };
+  function normLang(raw) {
+    const s = String(raw || "").toLowerCase();
+    if (s.startsWith("es") || s.includes("spanish") || s.includes("latam")) return "es";
+    if (s.startsWith("fr") || s.includes("french")) return "fr";
+    if (s.startsWith("de") || s.includes("german")) return "de";
+    if (s.startsWith("pt") || s.includes("portug") || s.includes("brazil")) return "pt";
+    if (s.startsWith("it") || s.includes("italian")) return "it";
+    return "en";
+  }
+  function getStrings() {
+    try {
+      const lm = window.opener && window.opener.LocalizationManager;
+      const loc = lm && lm.m_rgLocalesToUse && lm.m_rgLocalesToUse[0];
+      if (loc) return I18N[normLang(loc)] || I18N.en;
+    } catch (e) {}
+    try {
+      const ql = new URLSearchParams(location.search).get("LANGUAGE");
+      if (ql) return I18N[normLang(ql)] || I18N.en;
+    } catch (e) {}
+    return I18N[normLang(navigator.language)] || I18N.en;
+  }
+"""
+
+QUICKACCESS_JS = r"""
+(() => {
+  if (window.__XBOX_LINK_QA_V6__) return "already";
+  if (window.__xlQaCleanup) { try { window.__xlQaCleanup(); } catch (e) {} }
+  window.__XBOX_LINK_QA_V6__ = true;
+  const API = "http://127.0.0.1:17892";
+""" + I18N_JS + r"""
+  for (const sid of ["xbox-link-qa-style", "xbox-link-qa-style-v2", "xbox-link-qa-style-v3", "xbox-link-qa-style-v4"]) {
+    const s = document.getElementById(sid);
+    if (s) s.remove();
+  }
+  const style = document.createElement("style");
+  style.id = "xbox-link-qa-style-v4";
+  style.textContent = `
+    #xl-qa-card, #xl-qa-card-v2, #xl-qa-card-v3, #xl-qa-blackout { display: none !important; }
+    #xl-qa-sec-v4 {
+      display: flex;
+      flex-direction: column;
+      padding: 0 16px;
+      margin: 0 0 14px 0;
+      font-family: "Motiva Sans", system-ui, sans-serif;
+      box-sizing: border-box;
+      flex-shrink: 0;
+      user-select: none;
+    }
+    #xl-qa-hdr-v4 {
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.7);
+      padding: 0 0 8px 0;
+      line-height: 1.25;
+    }
+    .xl-qa-row-v4 {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 0 -16px;
+      padding: 10px 16px;
+      border-radius: 2px;
+      background: transparent;
+      color: rgb(220, 222, 223);
+      cursor: pointer;
+      outline: none;
+      box-sizing: border-box;
+      transition: background 0.08s ease, color 0.08s ease;
+    }
+    .xl-qa-row-v4.xl-focused, .xl-qa-row-v4.gpfocus {
+      background: rgb(255, 255, 255);
+      color: #0e141b;
+    }
+    .xl-qa-label-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1;
+    }
+    .xl-qa-ico {
+      width: 20px;
+      height: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: inherit;
+    }
+    .xl-qa-txt-col {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      flex: 1;
+    }
+    .xl-qa-lbl {
+      font-size: 16px;
+      font-weight: 400;
+      line-height: 1.25;
+      color: inherit;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .xl-qa-sub {
+      font-size: 12px;
+      line-height: 1.25;
+      color: rgba(220, 222, 223, 0.58);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: none;
+    }
+    .xl-qa-sub.show { display: block; }
+    .xl-qa-row-v4.xl-focused .xl-qa-sub, .xl-qa-row-v4.gpfocus .xl-qa-sub {
+      color: rgba(14, 20, 27, 0.72);
+    }
+    /* Exact native SteamOS toggle pill (38x22, #1a9fff ON, 22px white thumb) */
+    .xl-sw {
+      width: 38px;
+      height: 22px;
+      border-radius: 9001px;
+      background: rgba(255, 255, 255, 0.15);
+      position: relative;
+      flex-shrink: 0;
+      margin-right: 4px;
+      transition: background 0.16s ease;
+    }
+    .xl-qa-row-v4.xl-focused .xl-sw, .xl-qa-row-v4.gpfocus .xl-sw {
+      background: rgba(14, 20, 27, 0.28);
+    }
+    .xl-sw.on, .xl-qa-row-v4.xl-focused .xl-sw.on, .xl-qa-row-v4.gpfocus .xl-sw.on {
+      background: rgb(26, 159, 255);
+    }
+    .xl-sw-thumb {
+      width: 22px;
+      height: 22px;
+      border-radius: 9001px;
+      background: rgb(255, 255, 255);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+      position: absolute;
+      top: 0;
+      left: 0;
+      transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .xl-sw.on .xl-sw-thumb {
+      transform: translateX(16px);
+    }
+    /* Native SteamOS right-aligned inline button */
+    .xl-action-pill {
+      padding: 4px 12px;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.12);
+      color: rgb(220, 222, 223);
+      font-size: 14px;
+      font-weight: 500;
+      flex-shrink: 0;
+      transition: background 0.08s ease, color 0.08s ease;
+    }
+    .xl-qa-row-v4.xl-focused .xl-action-pill, .xl-qa-row-v4.gpfocus .xl-action-pill {
+      background: #0e141b;
+      color: #ffffff;
+    }
+  `;
+  document.head.appendChild(style);
+
+  function findNavNode(el) {
+    if (!el) return null;
+    const fk = Object.keys(el).find(k => k.startsWith("__reactFiber"));
+    let f = fk ? el[fk] : null;
+    for (let i = 0; i < 24 && f; i++) {
+      let st = f.memoizedState;
+      for (let j = 0; j < 12 && st; j++) {
+        const v = st.memoizedState;
+        if (v && typeof v === "object") {
+          if (v.current && v.current.m_Tree && v.current.m_element) return v.current;
+          if (v.m_Tree && v.m_element) return v;
+        }
+        st = st.next;
+      }
+      if (f.memoizedProps && f.memoizedProps.node && f.memoizedProps.node.m_Tree) {
+        return f.memoizedProps.node;
+      }
+      f = f.return;
+    }
+    return null;
+  }
+
+  function bindActivate(el, fn) {
+    let lastTs = 0;
+    const fire = () => {
+      const now = Date.now();
+      if (now - lastTs < 180) return;
+      lastTs = now;
+      fn();
+    };
+    el.addEventListener("vgp_onok", (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      fire();
+    });
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      fire();
+    });
+  }
+
+  function regNav(tree, parent, el, opts) {
+    const node = tree.CreateNode(parent, parent ? parent.m_FocusRing : null);
+    node.SetProperties(opts || {});
+    if (opts && opts.focusable) {
+      el.tabIndex = 0;
+      el.classList.add("Focusable");
+    }
+    const unreg = tree.RegisterNavigationItem(node, el);
+    let unsub = null;
+    if (opts && opts.focusable && node.SubscribableHasFocus) {
+      unsub = node.SubscribableHasFocus.Subscribe((focused) => {
+        el.classList.toggle("gpfocus", !!focused);
+        el.classList.toggle("xl-focused", !!focused);
+        if (focused) {
+          try { el.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (e) {}
+        }
+      });
+    }
+    return {
+      node,
+      cleanup: () => {
+        try { if (unsub && unsub.Unsubscribe) unsub.Unsubscribe(); else if (typeof unsub === "function") unsub(); } catch (e) {}
+        try { if (unreg) unreg(); } catch (e) {}
+      }
+    };
+  }
+
+  const sec = document.createElement("div");
+  sec.id = "xl-qa-sec-v4";
+  sec.className = "Panel";
+  sec.innerHTML = `
+    <div id="xl-qa-hdr-v4">Deck controller</div>
+    <div class="xl-qa-row-v4 Focusable" id="xl-qa-main-v4" tabindex="0">
+      <div class="xl-qa-label-wrap">
+        <div class="xl-qa-ico">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="6" width="20" height="12" rx="6"></rect>
+            <path d="M6 12h4M8 10v4"></path>
+            <circle cx="15.5" cy="11" r="1" fill="currentColor" stroke="none"></circle>
+            <circle cx="17.5" cy="13" r="1" fill="currentColor" stroke="none"></circle>
+          </svg>
+        </div>
+        <div class="xl-qa-txt-col">
+          <div class="xl-qa-lbl" id="xl-qa-main-lbl">Controller mode</div>
+          <div class="xl-qa-sub" id="xl-qa-main-sub"></div>
+        </div>
+      </div>
+      <div class="xl-sw" id="xl-qa-main-sw"><div class="xl-sw-thumb"></div></div>
+    </div>
+    <div class="xl-qa-row-v4 Focusable" id="xl-qa-cover-v4" tabindex="0">
+      <div class="xl-qa-label-wrap">
+        <div class="xl-qa-ico">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
+            <circle cx="8.5" cy="9.5" r="1.4" fill="currentColor" stroke="none"></circle>
+            <path d="M21 15.5l-5-4.5-6.5 6.5"></path>
+            <path d="M12.5 14.5L9.5 12 3 18"></path>
+          </svg>
+        </div>
+        <div class="xl-qa-txt-col"><div class="xl-qa-lbl" id="xl-qa-cover-lbl">Dimmed game cover</div></div>
+      </div>
+      <div class="xl-sw" id="xl-qa-cover-sw"><div class="xl-sw-thumb"></div></div>
+    </div>
+    <div class="xl-qa-row-v4 Focusable" id="xl-qa-aod-v4" tabindex="0">
+      <div class="xl-qa-label-wrap">
+        <div class="xl-qa-ico">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="7" width="17" height="10" rx="2.2"></rect>
+            <path d="M22 10.5v3" stroke-width="2.2"></path>
+            <rect x="5" y="10" width="8.5" height="4" rx="0.8" fill="currentColor" stroke="none"></rect>
+          </svg>
+        </div>
+        <div class="xl-qa-txt-col"><div class="xl-qa-lbl" id="xl-qa-aod-lbl">Dimmed battery display</div></div>
+      </div>
+      <div class="xl-sw" id="xl-qa-aod-sw"><div class="xl-sw-thumb"></div></div>
+    </div>
+    <div class="xl-qa-row-v4 Focusable" id="xl-qa-pair-v4" tabindex="0">
+      <div class="xl-qa-label-wrap">
+        <div class="xl-qa-ico">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6.5 7.5l11 9-5.5 4.5V3l5.5 4.5-11 9"></path>
+          </svg>
+        </div>
+        <div class="xl-qa-txt-col"><div class="xl-qa-lbl" id="xl-qa-pair-lbl">Pair new device</div></div>
+      </div>
+      <div class="xl-action-pill" id="xl-qa-pair-btn">Pair</div>
+    </div>
+  `;
+
+  function post(path, body) {
+    return fetch(API + path, {
+      method: "POST",
+      headers: body ? { "Content-Type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    }).catch(() => {});
+  }
+
+  let curState = {};
+  const mainRow = sec.querySelector("#xl-qa-main-v4");
+  const coverRow = sec.querySelector("#xl-qa-cover-v4");
+  const aodRow = sec.querySelector("#xl-qa-aod-v4");
+  const pairRow = sec.querySelector("#xl-qa-pair-v4");
+
+  bindActivate(mainRow, () => post(curState.enabled ? "/stop" : "/start"));
+  bindActivate(coverRow, () => post("/option", { key: "aod_game_cover", value: !curState.aod_game_cover }));
+  bindActivate(aodRow, () => post("/option", { key: "aod_battery", value: !curState.aod_battery }));
+  bindActivate(pairRow, () => post("/pair"));
+
+  let mountedParentNode = null;
+  let navCleanups = [];
+
+  function unmountNav() {
+    while (navCleanups.length) {
+      const fn = navCleanups.pop();
+      try { fn(); } catch (e) {}
+    }
+    mountedParentNode = null;
+  }
+
+  function mountIntoQuickAccess() {
+    const settingsTab = document.querySelector(".tab_Settings");
+    if (!settingsTab) {
+      if (mountedParentNode) unmountNav();
+      return;
+    }
+    if (sec.parentElement !== settingsTab) {
+      settingsTab.insertBefore(sec, settingsTab.firstChild);
+    }
+    const tsNode = findNavNode(settingsTab);
+    if (!tsNode || !tsNode.m_Tree) return;
+    if (mountedParentNode === tsNode) return;
+
+    unmountNav();
+    try {
+      const s = getStrings();
+      const tree = tsNode.m_Tree;
+      const r1 = regNav(tree, tsNode, mainRow, {
+        focusable: true, noFocusRing: true, navKey: "xl_qa_main",
+        scrollIntoViewWhenChildFocused: true,
+        actionDescriptionMap: { 1: s.actToggle },
+      });
+      const r2 = regNav(tree, tsNode, coverRow, {
+        focusable: true, noFocusRing: true, navKey: "xl_qa_cover",
+        scrollIntoViewWhenChildFocused: true,
+        actionDescriptionMap: { 1: s.actToggle },
+      });
+      const r3 = regNav(tree, tsNode, aodRow, {
+        focusable: true, noFocusRing: true, navKey: "xl_qa_aod",
+        scrollIntoViewWhenChildFocused: true,
+        actionDescriptionMap: { 1: s.actToggle },
+      });
+      const r4 = regNav(tree, tsNode, pairRow, {
+        focusable: true, noFocusRing: true, navKey: "xl_qa_pair",
+        scrollIntoViewWhenChildFocused: true,
+        actionDescriptionMap: { 1: s.actPair },
+      });
+      navCleanups = [r4.cleanup, r3.cleanup, r2.cleanup, r1.cleanup];
+      mountedParentNode = tsNode;
+      if (tsNode.EnsureChildrenSorted) tsNode.EnsureChildrenSorted(true);
+    } catch (err) {
+      unmountNav();
+    }
+  }
+
+  window.__xlUpdateQA = function(st) {
+    curState = st || {};
+    mountIntoQuickAccess();
+    const s = getStrings();
+    const on = !!st.enabled;
+
+    sec.querySelector("#xl-qa-hdr-v4").textContent = s.section;
+    sec.querySelector("#xl-qa-main-lbl").textContent = s.main;
+    sec.querySelector("#xl-qa-cover-lbl").textContent = s.cover;
+    sec.querySelector("#xl-qa-aod-lbl").textContent = s.aod;
+    sec.querySelector("#xl-qa-pair-lbl").textContent = s.pair;
+    sec.querySelector("#xl-qa-pair-btn").textContent = s.pairBtn;
+
+    sec.querySelector("#xl-qa-main-sw").classList.toggle("on", on);
+    sec.querySelector("#xl-qa-cover-sw").classList.toggle("on", !!st.aod_game_cover);
+    sec.querySelector("#xl-qa-aod-sw").classList.toggle("on", !!st.aod_battery);
+
+    const sub = sec.querySelector("#xl-qa-main-sub");
+    if (!on) {
+      sub.textContent = "";
+      sub.classList.remove("show");
+    } else {
+      if (st.state === "connected") sub.textContent = s.connected + " · " + (st.host || "Windows");
+      else if (st.state === "pairing") sub.textContent = s.pairing;
+      else if (st.state === "reconnecting") sub.textContent = s.connecting;
+      else if (st.state === "error") sub.textContent = st.error || s.error;
+      else sub.textContent = s.starting;
+      sub.classList.add("show");
+    }
+
+    if (on && st.screen_off) {
+      document.documentElement.style.opacity = "0";
+      document.documentElement.style.pointerEvents = "none";
+    } else {
+      document.documentElement.style.opacity = "";
+      document.documentElement.style.pointerEvents = "";
+    }
+  };
+
+  const mo = new MutationObserver(() => mountIntoQuickAccess());
+  mo.observe(document.body, { childList: true, subtree: true });
+  window.__xlQaCleanup = () => {
+    mo.disconnect();
+    unmountNav();
+    sec.remove();
+    style.remove();
+    delete window.__XBOX_LINK_QA_V6__;
+  };
+  mountIntoQuickAccess();
+  fetch(API + "/state").then(r => r.json()).then(st => window.__xlUpdateQA(st)).catch(() => {});
+  return "installed_qa_v6";
+})()
+"""
+
+BIGPICTURE_JS = r"""
+(() => {
+  if (window.__XBOX_LINK_BP_V8__) return "already";
+  if (window.__xlBpCleanup) { try { window.__xlBpCleanup(); } catch (e) {} }
+  window.__XBOX_LINK_BP_V8__ = true;
+  const API = "http://127.0.0.1:17892";
+""" + I18N_JS + r"""
+  for (const sid of ["xbox-link-bp-style", "xbox-link-bp-style-v2", "xbox-link-bp-style-v3", "xbox-link-bp-style-v4"]) {
+    const s = document.getElementById(sid);
+    if (s) s.remove();
+  }
+  for (const oldId of [
+    "xl-aod-overlay", "xl-awake-pill", "xl-settings-card",
+    "xl-aod-overlay-v2", "xl-awake-pill-v2", "xl-settings-card-v2",
+    "xl-aod-overlay-v3", "xl-awake-pill-v3", "xl-bt-card-v3",
+    "xl-awake-pill-v4"
+  ]) {
+    const el = document.getElementById(oldId);
+    if (el) el.remove();
+  }
+
+  const style = document.createElement("style");
+  style.id = "xbox-link-bp-style-v4";
+  style.textContent = `
+    #xl-aod-overlay, #xl-awake-pill, #xl-settings-card,
+    #xl-aod-overlay-v2, #xl-awake-pill-v2, #xl-settings-card-v2,
+    #xl-aod-overlay-v3, #xl-awake-pill-v3, #xl-bt-card-v3,
+    #xl-awake-pill-v4 { display: none !important; }
+    #xl-aod-overlay-v4 {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483647;
+      background: #000000;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      user-select: none;
+      font-family: "Motiva Sans", system-ui, sans-serif;
+    }
+    #xl-aod-overlay-v4.visible { display: flex; }
+    #xl-aod-cover-v4 {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      opacity: 0.36;
+      display: none;
+      pointer-events: none;
+    }
+    #xl-aod-vignette-v4 {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(circle at 50% 50%, rgba(0,0,0,0.34) 15%, rgba(0,0,0,0.68) 65%, rgba(0,0,0,0.92) 100%);
+      display: none;
+      pointer-events: none;
+    }
+    #xl-aod-orb-v4 {
+      position: absolute;
+      width: 340px;
+      height: 340px;
+      border-radius: 50%;
+      filter: blur(55px);
+      opacity: 0.14;
+      pointer-events: none;
+    }
+    #xl-aod-ring-wrap-v4 {
+      position: relative;
+      width: 240px;
+      height: 240px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 2;
+      pointer-events: none;
+    }
+    #xl-aod-pct-wrap-v4 {
+      position: absolute;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    #xl-aod-num-row-v4 {
+      display: flex;
+      align-items: baseline;
+      gap: 4px;
+    }
+    #xl-aod-num-v4 {
+      font-size: 64px;
+      font-weight: 300;
+      color: rgba(235, 246, 255, 0.50);
+      line-height: 1;
+    }
+    #xl-aod-sym-v4 {
+      font-size: 24px;
+      font-weight: 400;
+      opacity: 0.56;
+    }
+    #xl-aod-bolt-v4 {
+      margin-top: 8px;
+      display: none;
+    }
+    #xl-aod-title-v4 {
+      position: absolute;
+      bottom: 42px;
+      left: 0;
+      right: 0;
+      text-align: center;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      color: rgba(230, 242, 255, 0.38);
+      z-index: 2;
+      pointer-events: none;
+    }
+    #xl-aod-hint-v4 {
+      position: absolute;
+      bottom: 16px;
+      left: 0;
+      right: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      letter-spacing: 0.2px;
+      color: rgba(220, 236, 250, 0.34);
+      z-index: 2;
+      pointer-events: none;
+    }
+
+    /* Clean SteamOS-native floating pill when connected & screen awake */
+    #xl-awake-pill-v4 {
+      position: fixed;
+      bottom: 22px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 2147483640;
+      display: none;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: rgba(20, 25, 32, 0.92);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.48);
+      font-family: "Motiva Sans", system-ui, sans-serif;
+      color: rgb(220, 222, 223);
+      font-size: 12.5px;
+      user-select: none;
+      white-space: nowrap;
+    }
+    #xl-awake-pill-v4.visible { display: flex; }
+    .xl-pill-dot-v4 {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: rgb(26, 159, 255);
+      box-shadow: 0 0 8px rgba(26, 159, 255, 0.8);
+    }
+    .xl-mini-btn-v4 {
+      padding: 4px 10px;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.10);
+      color: #ffffff;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .xl-mini-btn-v4.danger {
+      background: rgba(220, 62, 74, 0.24);
+      color: #ffc4c8;
+    }
+
+    /* Native Settings -> Bluetooth Rows (ZERO box/card — identical to SteamOS Settings rows!) */
+    #xl-bt-sec-v4 {
+      display: flex;
+      flex-direction: column;
+      margin: 0 0 14px 0;
+      padding: 0;
+      font-family: "Motiva Sans", system-ui, sans-serif;
+      user-select: none;
+    }
+    #xl-bt-hdr-v4 {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.6px;
+      text-transform: uppercase;
+      color: rgba(220, 222, 223, 0.58);
+      padding: 6px 12px 6px 12px;
+    }
+    .xl-bt-row-v4 {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 12px;
+      border-radius: 2px;
+      background: transparent;
+      color: rgb(220, 222, 223);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      cursor: pointer;
+      outline: none;
+      box-sizing: border-box;
+      transition: background 0.08s ease, color 0.08s ease;
+    }
+    .xl-bt-row-v4.xl-focused, .xl-bt-row-v4.gpfocus {
+      background: rgb(255, 255, 255);
+      color: #0e141b;
+      border-bottom-color: transparent;
+    }
+    .xl-bt-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      flex: 1;
+    }
+    .xl-bt-ico {
+      width: 22px;
+      height: 22px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: inherit;
+    }
+    .xl-bt-txt {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      flex: 1;
+    }
+    .xl-bt-lbl {
+      font-size: 16px;
+      font-weight: 400;
+      line-height: 1.25;
+      color: inherit;
+    }
+    .xl-bt-desc {
+      font-size: 12.5px;
+      line-height: 1.3;
+      color: rgba(220, 222, 223, 0.56);
+      margin-top: 2px;
+    }
+    .xl-bt-row-v4.xl-focused .xl-bt-desc, .xl-bt-row-v4.gpfocus .xl-bt-desc {
+      color: rgba(14, 20, 27, 0.70);
+    }
+    .xl-bt-sw {
+      width: 38px;
+      height: 22px;
+      border-radius: 9001px;
+      background: rgba(255, 255, 255, 0.15);
+      position: relative;
+      flex-shrink: 0;
+      margin-right: 4px;
+      transition: background 0.16s ease;
+    }
+    .xl-bt-row-v4.xl-focused .xl-bt-sw, .xl-bt-row-v4.gpfocus .xl-bt-sw {
+      background: rgba(14, 20, 27, 0.28);
+    }
+    .xl-bt-sw.on, .xl-bt-row-v4.xl-focused .xl-bt-sw.on, .xl-bt-row-v4.gpfocus .xl-bt-sw.on {
+      background: rgb(26, 159, 255);
+    }
+    .xl-bt-sw-thumb {
+      width: 22px;
+      height: 22px;
+      border-radius: 9001px;
+      background: rgb(255, 255, 255);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+      position: absolute;
+      top: 0;
+      left: 0;
+      transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .xl-bt-sw.on .xl-bt-sw-thumb {
+      transform: translateX(16px);
+    }
+    .xl-bt-action-pill {
+      padding: 6px 16px;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.12);
+      color: rgb(220, 222, 223);
+      font-size: 14px;
+      font-weight: 500;
+      flex-shrink: 0;
+    }
+    .xl-bt-row-v4.xl-focused .xl-bt-action-pill, .xl-bt-row-v4.gpfocus .xl-bt-action-pill {
+      background: #0e141b;
+      color: #ffffff;
+    }
+  `;
+  document.head.appendChild(style);
+
+  function findNavNode(el) {
+    if (!el) return null;
+    const fk = Object.keys(el).find(k => k.startsWith("__reactFiber"));
+    let f = fk ? el[fk] : null;
+    for (let i = 0; i < 24 && f; i++) {
+      let st = f.memoizedState;
+      for (let j = 0; j < 12 && st; j++) {
+        const v = st.memoizedState;
+        if (v && typeof v === "object") {
+          if (v.current && v.current.m_Tree && v.current.m_element) return v.current;
+          if (v.m_Tree && v.m_element) return v;
+        }
+        st = st.next;
+      }
+      if (f.memoizedProps && f.memoizedProps.node && f.memoizedProps.node.m_Tree) {
+        return f.memoizedProps.node;
+      }
+      f = f.return;
+    }
+    return null;
+  }
+
+  function bindActivate(el, fn) {
+    let lastTs = 0;
+    const fire = () => {
+      const now = Date.now();
+      if (now - lastTs < 180) return;
+      lastTs = now;
+      fn();
+    };
+    el.addEventListener("vgp_onok", (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      fire();
+    });
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      fire();
+    });
+  }
+
+  function regNav(tree, parent, el, opts) {
+    const node = tree.CreateNode(parent, parent ? parent.m_FocusRing : null);
+    node.SetProperties(opts || {});
+    if (opts && opts.focusable) {
+      el.tabIndex = 0;
+      el.classList.add("Focusable");
+    }
+    const unreg = tree.RegisterNavigationItem(node, el);
+    let unsub = null;
+    if (opts && opts.focusable && node.SubscribableHasFocus) {
+      unsub = node.SubscribableHasFocus.Subscribe((focused) => {
+        el.classList.toggle("gpfocus", !!focused);
+        el.classList.toggle("xl-focused", !!focused);
+        if (focused) {
+          try { el.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (e) {}
+        }
+      });
+    }
+    return {
+      node,
+      cleanup: () => {
+        try { if (unsub && unsub.Unsubscribe) unsub.Unsubscribe(); else if (typeof unsub === "function") unsub(); } catch (e) {}
+        try { if (unreg) unreg(); } catch (e) {}
+      }
+    };
+  }
+
+  function post(path, body) {
+    return fetch(API + path, {
+      method: "POST",
+      headers: body ? { "Content-Type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    }).catch(() => {});
+  }
+
+  // Fullscreen Dimmed AOD Overlay
+  const overlay = document.createElement("div");
+  overlay.id = "xl-aod-overlay-v4";
+  const R = 104;
+  const CIRC = 2 * Math.PI * R;
+  overlay.innerHTML = `
+    <img id="xl-aod-cover-v4" alt="" />
+    <div id="xl-aod-vignette-v4"></div>
+    <div id="xl-aod-orb-v4"></div>
+    <div id="xl-aod-ring-wrap-v4">
+      <svg width="240" height="240" viewBox="0 0 240 240">
+        <circle cx="120" cy="120" r="${R}" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="5" />
+        <circle id="xl-aod-glow-v4" cx="120" cy="120" r="${R}" fill="none" stroke="#10e88a" stroke-opacity="0.16"
+                stroke-width="14" stroke-linecap="round" stroke-dasharray="${CIRC}" stroke-dashoffset="0"
+                transform="rotate(-90 120 120)" />
+        <circle id="xl-aod-arc-v4" cx="120" cy="120" r="${R}" fill="none" stroke="#10e88a" stroke-opacity="0.56"
+                stroke-width="4.5" stroke-linecap="round" stroke-dasharray="${CIRC}" stroke-dashoffset="0"
+                transform="rotate(-90 120 120)" />
+      </svg>
+      <div id="xl-aod-pct-wrap-v4">
+        <div id="xl-aod-num-row-v4">
+          <span id="xl-aod-num-v4">100</span>
+          <span id="xl-aod-sym-v4">%</span>
+        </div>
+        <svg id="xl-aod-bolt-v4" width="14" height="20" viewBox="0 0 16 24" fill="#10e88a" fill-opacity="0.62">
+          <polygon points="9,0 0,13 7,13 5,24 16,10 9,10"></polygon>
+        </svg>
+      </div>
+    </div>
+    <div id="xl-aod-title-v4"></div>
+    <div id="xl-aod-hint-v4">
+      <span id="xl-aod-hint-pre">Hold</span>
+      <svg width="26" height="14" viewBox="0 0 28 16" fill="none" style="flex-shrink:0;">
+        <rect x="0.75" y="0.75" width="26.5" height="14.5" rx="7.25" fill="rgba(255,255,255,0.08)" stroke="currentColor" stroke-width="1.2" />
+        <circle cx="8" cy="8" r="1.7" fill="currentColor" />
+        <circle cx="14" cy="8" r="1.7" fill="currentColor" />
+        <circle cx="20" cy="8" r="1.7" fill="currentColor" />
+      </svg>
+      <span id="xl-aod-hint-post">2s to exit controller mode</span>
+    </div>
+  `;
+  overlay.addEventListener("pointerdown", () => post("/wake"));
+  document.body.appendChild(overlay);
+
+  // Native Settings -> Bluetooth Section (pure SteamOS rows, zero outer card)
+  const btSec = document.createElement("div");
+  btSec.id = "xl-bt-sec-v4";
+  btSec.className = "Panel";
+  btSec.innerHTML = `
+    <div id="xl-bt-hdr-v4">Deck controller</div>
+    <div class="xl-bt-row-v4 Focusable" id="xl-bt-main-v4" tabindex="0">
+      <div class="xl-bt-left">
+        <div class="xl-bt-ico">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="6" width="20" height="12" rx="6"></rect>
+            <path d="M6 12h4M8 10v4"></path>
+            <circle cx="15.5" cy="11" r="1" fill="currentColor" stroke="none"></circle>
+            <circle cx="17.5" cy="13" r="1" fill="currentColor" stroke="none"></circle>
+          </svg>
+        </div>
+        <div class="xl-bt-txt">
+          <div class="xl-bt-lbl" id="xl-bt-main-lbl">Controller mode</div>
+          <div class="xl-bt-desc" id="xl-bt-main-desc"></div>
+        </div>
+      </div>
+      <div class="xl-bt-sw" id="xl-bt-main-sw"><div class="xl-bt-sw-thumb"></div></div>
+    </div>
+    <div class="xl-bt-row-v4 Focusable" id="xl-bt-cover-v4" tabindex="0">
+      <div class="xl-bt-left">
+        <div class="xl-bt-ico">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
+            <circle cx="8.5" cy="9.5" r="1.4" fill="currentColor" stroke="none"></circle>
+            <path d="M21 15.5l-5-4.5-6.5 6.5"></path>
+            <path d="M12.5 14.5L9.5 12 3 18"></path>
+          </svg>
+        </div>
+        <div class="xl-bt-txt">
+          <div class="xl-bt-lbl" id="xl-bt-cover-lbl">Dimmed game cover</div>
+          <div class="xl-bt-desc" id="xl-bt-cover-desc"></div>
+        </div>
+      </div>
+      <div class="xl-bt-sw" id="xl-bt-cover-sw"><div class="xl-bt-sw-thumb"></div></div>
+    </div>
+    <div class="xl-bt-row-v4 Focusable" id="xl-bt-aod-v4" tabindex="0">
+      <div class="xl-bt-left">
+        <div class="xl-bt-ico">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="7" width="17" height="10" rx="2.2"></rect>
+            <path d="M22 10.5v3" stroke-width="2.2"></path>
+            <rect x="5" y="10" width="8.5" height="4" rx="0.8" fill="currentColor" stroke="none"></rect>
+          </svg>
+        </div>
+        <div class="xl-bt-txt">
+          <div class="xl-bt-lbl" id="xl-bt-aod-lbl">Dimmed battery display</div>
+          <div class="xl-bt-desc" id="xl-bt-aod-desc"></div>
+        </div>
+      </div>
+      <div class="xl-bt-sw" id="xl-bt-aod-sw"><div class="xl-bt-sw-thumb"></div></div>
+    </div>
+    <div class="xl-bt-row-v4 Focusable" id="xl-bt-pair-v4" tabindex="0">
+      <div class="xl-bt-left">
+        <div class="xl-bt-ico">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6.5 7.5l11 9-5.5 4.5V3l5.5 4.5-11 9"></path>
+          </svg>
+        </div>
+        <div class="xl-bt-txt">
+          <div class="xl-bt-lbl" id="xl-bt-pair-lbl">Pair new device</div>
+          <div class="xl-bt-desc" id="xl-bt-pair-desc"></div>
+        </div>
+      </div>
+      <div class="xl-bt-action-pill" id="xl-bt-pair-btn">Pair</div>
+    </div>
+  `;
+
+  let curState = {};
+  let loadedCoverVer = -1;
+  const btMainRow = btSec.querySelector("#xl-bt-main-v4");
+  const btCoverRow = btSec.querySelector("#xl-bt-cover-v4");
+  const btAodRow = btSec.querySelector("#xl-bt-aod-v4");
+  const btPairRow = btSec.querySelector("#xl-bt-pair-v4");
+
+  bindActivate(btMainRow, () => post(curState.enabled ? "/stop" : "/start"));
+  bindActivate(btCoverRow, () => post("/option", { key: "aod_game_cover", value: !curState.aod_game_cover }));
+  bindActivate(btAodRow, () => post("/option", { key: "aod_battery", value: !curState.aod_battery }));
+  bindActivate(btPairRow, () => post("/pair"));
+
+  let btMountedParentNode = null;
+  let btNavCleanups = [];
+
+  function unmountBtNav() {
+    while (btNavCleanups.length) {
+      const fn = btNavCleanups.pop();
+      try { fn(); } catch (e) {}
+    }
+    btMountedParentNode = null;
+  }
+
+  function getBtShowAllLabels() {
+    const labels = new Set(["show all devices", "mostrar todos los dispositivos"]);
+    try {
+      const lm = window.opener && window.opener.LocalizationManager;
+      if (lm && lm.LocalizeString) {
+        const s = lm.LocalizeString("#QuickAccess_Tab_Bluetooth_ShowAllDevices");
+        if (s && !s.startsWith("#")) labels.add(s.trim().toLowerCase());
+      }
+    } catch (e) {}
+    return labels;
+  }
+
+  function tryMountBluetoothSettings() {
+    if (btMountedParentNode && (!btSec.isConnected || !btMountedParentNode.m_element || !btMountedParentNode.m_element.isConnected)) {
+      unmountBtNav();
+    }
+
+    const targets = getBtShowAllLabels();
+    let showAllEl = null;
+    const nodes = document.querySelectorAll("div, span, label");
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      if (el.children.length > 0) continue;
+      const t = (el.textContent || "").trim().toLowerCase();
+      if (!t || !targets.has(t)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 30 && r.height > 8 && r.x > 120) {
+        showAllEl = el;
+        break;
+      }
+    }
+    if (!showAllEl) {
+      if (btMountedParentNode) unmountBtNav();
+      return;
+    }
+
+    let cur = showAllEl;
+    let leafNode = null;
+    while (cur && cur !== document.body) {
+      const n = findNavNode(cur);
+      if (n && n.m_Tree) { leafNode = n; break; }
+      cur = cur.parentElement;
+    }
+    if (!leafNode) return;
+
+    let containerNode = leafNode.m_Parent;
+    while (containerNode && containerNode.m_Parent) {
+      const cel = containerNode.m_element;
+      if (cel && cel.isConnected && containerNode.m_rgChildren && containerNode.m_rgChildren.length >= 2) {
+        break;
+      }
+      containerNode = containerNode.m_Parent;
+    }
+    if (!containerNode || !containerNode.m_element || !containerNode.m_Tree) return;
+
+    const hostEl = containerNode.m_element;
+    if (btSec.parentElement !== hostEl) {
+      hostEl.insertBefore(btSec, hostEl.firstChild);
+    }
+    if (btMountedParentNode === containerNode) return;
+
+    unmountBtNav();
+    try {
+      const s = getStrings();
+      const tree = containerNode.m_Tree;
+      const r1 = regNav(tree, containerNode, btMainRow, {
+        focusable: true, noFocusRing: true, navKey: "xl_bt_main",
+        scrollIntoViewWhenChildFocused: true,
+        actionDescriptionMap: { 1: s.actToggle },
+      });
+      const r2 = regNav(tree, containerNode, btCoverRow, {
+        focusable: true, noFocusRing: true, navKey: "xl_bt_cover",
+        scrollIntoViewWhenChildFocused: true,
+        actionDescriptionMap: { 1: s.actToggle },
+      });
+      const r3 = regNav(tree, containerNode, btAodRow, {
+        focusable: true, noFocusRing: true, navKey: "xl_bt_aod",
+        scrollIntoViewWhenChildFocused: true,
+        actionDescriptionMap: { 1: s.actToggle },
+      });
+      const r4 = regNav(tree, containerNode, btPairRow, {
+        focusable: true, noFocusRing: true, navKey: "xl_bt_pair",
+        scrollIntoViewWhenChildFocused: true,
+        actionDescriptionMap: { 1: s.actPair },
+      });
+      btNavCleanups = [r4.cleanup, r3.cleanup, r2.cleanup, r1.cleanup];
+      btMountedParentNode = containerNode;
+      if (containerNode.EnsureChildrenSorted) containerNode.EnsureChildrenSorted(true);
+    } catch (err) {
+      unmountBtNav();
+    }
+  }
+
+  window.__xlUpdateBP = function(st) {
+    curState = st || {};
+    const s = getStrings();
+    const on = !!st.enabled;
+    const dimmed = on && !!st.screen_off;
+
+    // 1. Update Settings -> Bluetooth native rows
+    btSec.querySelector("#xl-bt-hdr-v4").textContent = s.section;
+    btSec.querySelector("#xl-bt-main-lbl").textContent = s.main;
+    btSec.querySelector("#xl-bt-cover-lbl").textContent = s.cover;
+    btSec.querySelector("#xl-bt-cover-desc").textContent = s.coverDesc;
+    btSec.querySelector("#xl-bt-aod-lbl").textContent = s.aod;
+    btSec.querySelector("#xl-bt-aod-desc").textContent = s.aodDesc;
+    btSec.querySelector("#xl-bt-pair-lbl").textContent = s.pair;
+    btSec.querySelector("#xl-bt-pair-desc").textContent = s.pairDesc;
+    btSec.querySelector("#xl-bt-pair-btn").textContent = s.pairBtn;
+
+    btSec.querySelector("#xl-bt-main-sw").classList.toggle("on", on);
+    btSec.querySelector("#xl-bt-cover-sw").classList.toggle("on", !!st.aod_game_cover);
+    btSec.querySelector("#xl-bt-aod-sw").classList.toggle("on", !!st.aod_battery);
+
+    const mainDesc = btSec.querySelector("#xl-bt-main-desc");
+    if (!on) mainDesc.textContent = s.mainDesc;
+    else if (st.state === "connected") mainDesc.textContent = s.connected + " · " + (st.host || "Windows");
+    else if (st.state === "pairing") mainDesc.textContent = s.readyPair;
+    else if (st.state === "error") mainDesc.textContent = st.error || s.error;
+    else mainDesc.textContent = s.connecting;
+    tryMountBluetoothSettings();
+
+    // 2. Update Fullscreen Dimmed AOD Overlay
+    overlay.classList.toggle("visible", dimmed);
+    if (!dimmed) return;
+
+    const showBattery = !!st.aod_battery;
+    const ringWrap = overlay.querySelector("#xl-aod-ring-wrap-v4");
+    const orb = overlay.querySelector("#xl-aod-orb-v4");
+    const coverEl = overlay.querySelector("#xl-aod-cover-v4");
+    const vigEl = overlay.querySelector("#xl-aod-vignette-v4");
+    const titleEl = overlay.querySelector("#xl-aod-title-v4");
+    const hintEl = overlay.querySelector("#xl-aod-hint-v4");
+
+    if (!showBattery) {
+      ringWrap.style.display = "none";
+      orb.style.display = "none";
+      coverEl.style.display = "none";
+      vigEl.style.display = "none";
+      titleEl.textContent = "";
+      hintEl.style.display = "none";
+      return;
+    }
+
+    ringWrap.style.display = "flex";
+    orb.style.display = "block";
+    hintEl.style.display = "flex";
+    const preEl = overlay.querySelector("#xl-aod-hint-pre");
+    preEl.textContent = s.exitPre || "";
+    preEl.style.display = s.exitPre ? "inline" : "none";
+    overlay.querySelector("#xl-aod-hint-post").textContent = s.exitPost || "";
+
+    const useCover = !!st.aod_game_cover && !!st.has_cover;
+    if (useCover) {
+      if (loadedCoverVer !== st.game_cover_ver) {
+        loadedCoverVer = st.game_cover_ver;
+        coverEl.src = API + "/cover.jpg?v=" + st.game_cover_ver;
+      }
+      coverEl.style.display = "block";
+      vigEl.style.display = "block";
+      titleEl.textContent = st.game_title || "";
+    } else {
+      coverEl.style.display = "none";
+      vigEl.style.display = "none";
+      titleEl.textContent = "";
+    }
+
+    const pct = Math.max(0, Math.min(100, Number(st.battery || 0)));
+    const chg = !!st.charging;
+    let color = "#10e88a";
+    if (pct <= 15 && !chg) color = "#ff4d5a";
+    else if (pct <= 25 && !chg) color = "#f59e0b";
+    else if (useCover && st.game_accent) color = st.game_accent;
+    else if (chg) color = "#10ebb8";
+
+    orb.style.background = color;
+    const offset = CIRC * (1 - pct / 100);
+    const arc = overlay.querySelector("#xl-aod-arc-v4");
+    const glow = overlay.querySelector("#xl-aod-glow-v4");
+    arc.setAttribute("stroke", color);
+    arc.setAttribute("stroke-dashoffset", String(offset));
+    glow.setAttribute("stroke", color);
+    glow.setAttribute("stroke-dashoffset", String(offset));
+
+    overlay.querySelector("#xl-aod-num-v4").textContent = String(pct);
+    const sym = overlay.querySelector("#xl-aod-sym-v4");
+    sym.style.color = color;
+    const bolt = overlay.querySelector("#xl-aod-bolt-v4");
+    bolt.setAttribute("fill", color);
+    bolt.style.display = chg ? "block" : "none";
+  };
+
+  let btMountQueued = false;
+  const mo = new MutationObserver(() => {
+    if (btMountQueued) return;
+    btMountQueued = true;
+    requestAnimationFrame(() => {
+      btMountQueued = false;
+      tryMountBluetoothSettings();
+    });
+  });
+  mo.observe(document.body, { childList: true, subtree: true });
+  window.__xlBpCleanup = () => {
+    mo.disconnect();
+    unmountBtNav();
+    overlay.remove();
+    btSec.remove();
+    style.remove();
+    delete window.__XBOX_LINK_BP_V8__;
+  };
+  fetch(API + "/state").then(r => r.json()).then(st => window.__xlUpdateBP(st)).catch(() => {});
+  return "installed_bp_v8";
+})()
+"""
+
+
+class CefBridge:
+    """Watches Steam's local CEF debug server (127.0.0.1:8080) and pushes live state to UI."""
+
+    def __init__(self, mgr: XboxLinkManager):
+        self.mgr = mgr
+        self.injected_ids: set[str] = set()
+        self.push_ev = threading.Event()
+        self.stop_ev = threading.Event()
+        self.last_targets: list[dict] = []
+        self.last_scan = 0.0
+        self.last_batt = read_battery()
+
+    def trigger_push(self):
+        self.push_ev.set()
+
+    def _get_targets(self) -> list[dict]:
+        try:
+            raw = urllib.request.urlopen(CEF_JSON_URL, timeout=1.5).read()
+            return json.loads(raw)
+        except Exception:
+            return []
+
+    def _sync_once(self, force_scan: bool = False):
+        now = time.monotonic()
+        if force_scan or (now - self.last_scan >= 4.0) or not self.last_targets:
+            self.last_targets = self._get_targets()
+            self.last_scan = now
+
+        if not self.last_targets:
+            return
+
+        st_json = json.dumps(self.mgr.snapshot())
+        for t in self.last_targets:
+            tid = t.get("id", "")
+            title = t.get("title", "")
+            ws = t.get("webSocketDebuggerUrl")
+            if not ws or not tid:
+                continue
+            try:
+                if title.startswith("QuickAccess"):
+                    if tid not in self.injected_ids:
+                        cdp_eval(ws, QUICKACCESS_JS)
+                        self.injected_ids.add(tid)
+                        log(f"Injected Xbox Link switch into {title}")
+                    cdp_eval(ws, f"window.__xlUpdateQA && window.__xlUpdateQA({st_json})")
+                elif title == "Steam Big Picture Mode":
+                    if tid not in self.injected_ids:
+                        cdp_eval(ws, BIGPICTURE_JS)
+                        self.injected_ids.add(tid)
+                        log(f"Injected Xbox Link Settings/AOD overlay into {title}")
+                    cdp_eval(ws, f"window.__xlUpdateBP && window.__xlUpdateBP({st_json})")
+            except Exception:
+                # Target reloaded or closed; drop from cache so next scan re-injects cleanly
+                self.injected_ids.discard(tid)
+                self.last_targets = []
+
+    def run(self):
+        # Inject immediately on startup without waiting 5s
+        self._sync_once(force_scan=True)
+        while not self.stop_ev.is_set():
+            # Wake immediately on state change, or every 5s to keep battery/injection fresh
+            woke = self.push_ev.wait(timeout=5.0)
+            self.push_ev.clear()
+            cur_batt = read_battery()
+            batt_changed = cur_batt != self.last_batt
+            self.last_batt = cur_batt
+            if woke or batt_changed or not self.injected_ids or (time.monotonic() - self.last_scan >= 5.0):
+                self._sync_once(force_scan=not woke)
+
+    def stop(self):
+        self.stop_ev.set()
+        self.push_ev.set()
+
+
+def start_http_server(mgr: XboxLinkManager) -> ThreadingHTTPServer:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def _reply(self, code: int, body: bytes = b"", ctype: str = "text/plain"):
+            self.send_response(code)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Game-Title")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def do_OPTIONS(self):
+            self._reply(204)
+
+        def do_GET(self):
+            path = self.path.split("?", 1)[0]
+            if path == "/ping":
+                self._reply(200, b"ok")
+            elif path == "/state":
+                self._reply(200, json.dumps(mgr.snapshot()).encode(), "application/json")
+            elif path == "/cover.jpg":
+                if os.path.exists(COVER_PATH):
+                    try:
+                        with open(COVER_PATH, "rb") as f:
+                            self._reply(200, f.read(), "image/jpeg")
+                        return
+                    except OSError:
+                        pass
+                self._reply(404)
+            else:
+                self._reply(404)
+
+        def do_POST(self):
+            path = self.path.split("?", 1)[0]
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > 8 * 1024 * 1024:
+                self._reply(400)
+                return
+            raw = self.rfile.read(length) if length > 0 else b""
+
+            if path == "/game":
+                if not raw:
+                    self._reply(400)
+                    return
+                title = self.headers.get("X-Game-Title", "").strip()[:60]
+                mgr.set_cover(title, raw)
+                self._reply(200, b"ok")
+            elif path == "/clear":
+                mgr.set_cover("", None)
+                self._reply(200, b"cleared")
+            elif path == "/start":
+                threading.Thread(target=mgr.start, kwargs={"pair": False}, daemon=True).start()
+                self._reply(200, b"starting")
+            elif path == "/stop":
+                threading.Thread(target=mgr.stop, daemon=True).start()
+                self._reply(200, b"stopping")
+            elif path == "/toggle":
+                fn = mgr.stop if mgr.enabled else (lambda: mgr.start(pair=False))
+                threading.Thread(target=fn, daemon=True).start()
+                self._reply(200, b"toggled")
+            elif path == "/pair":
+                threading.Thread(target=mgr.start, kwargs={"pair": True}, daemon=True).start()
+                self._reply(200, b"pairing")
+            elif path == "/screen":
+                mgr.toggle_screen()
+                self._reply(200, b"ok")
+            elif path == "/wake":
+                mgr.wake_temporarily(7.0)
+                self._reply(200, b"ok")
+            elif path == "/forget":
+                mgr.forget_all()
+                self._reply(200, b"ok")
+            elif path == "/option":
+                try:
+                    d = json.loads(raw.decode())
+                    mgr.set_option(str(d.get("key", "")), bool(d.get("value")))
+                    self._reply(200, b"ok")
+                except Exception:
+                    self._reply(400)
+            else:
+                self._reply(404)
+
+        def do_DELETE(self):
+            if self.path.split("?", 1)[0] == "/game":
+                mgr.set_cover("", None)
+                self._reply(200, b"cleared")
+            else:
+                self._reply(404)
+
+    ThreadingHTTPServer.allow_reuse_address = True
+    srv = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True, name="xbox-link-http").start()
+    return srv
+
+
+def main():
+    mgr = XboxLinkManager()
+    bridge = CefBridge(mgr)
+    mgr.on_change_cb = bridge.trigger_push
+    srv = start_http_server(mgr)
+    log(f"Xbox Link native Gaming Mode service listening on :{HTTP_PORT}")
+
+    def _sig(*_):
+        log("Shutting down Xbox Link service...")
+        bridge.stop()
+        mgr.stop()
+        try:
+            srv.shutdown()
+            srv.server_close()
+        except Exception:
+            pass
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, _sig)
+    signal.signal(signal.SIGINT, _sig)
+
+    try:
+        bridge.run()
+    finally:
+        mgr.stop()
+
+
+if __name__ == "__main__":
+    main()

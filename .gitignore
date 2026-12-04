@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+hosts.json
+ui_config.json
+config.json
+covers/
