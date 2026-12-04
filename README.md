@@ -1,37 +1,54 @@
-<p align="center">
-  <img src="docs/images/banner.jpg" alt="Deck Controller Banner" width="100%" />
-</p>
-
 <h1 align="center">Deck Controller</h1>
 
 <p align="center">
-  <strong>Turn your Steam Deck into a native, ultra-low-latency Bluetooth Xbox controller + dual-trackpad mouse for Windows PC — directly from SteamOS Quick Settings &amp; Bluetooth Settings, with ZERO Decky Loader.</strong>
+  <strong>Use your Steam Deck as a native Bluetooth Xbox controller &amp; mouse for Windows — right from Quick Settings, with zero Decky Loader.</strong>
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.es.md">Español</a>
+  <a href="README.md">English</a> · <a href="README.es.md">Español</a> · <a href="#install">Install</a> · <a href="#screenshots">Screenshots</a> · <a href="docs/preview.mp4">HD 60fps Video</a>
+</p>
+
+<p align="center">
+  <a href="docs/preview.mp4">
+    <img src="docs/images/preview.gif" alt="Deck Controller Motion Preview" width="100%" />
+  </a>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/SteamOS-LCD%20%26%20OLED-1a9fff?style=flat-square" alt="SteamOS" />
   <img src="https://img.shields.io/badge/Decky%20Loader-Not%20Required-10e88a?style=flat-square" alt="No Decky Loader" />
-  <img src="https://img.shields.io/badge/Windows%2011-Native%20XInput%20%2B%20Rumble-0078d4?style=flat-square" alt="Windows XInput" />
-  <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
+  <img src="https://img.shields.io/badge/Windows%2011%20%2F%2010-Native%20XInput-0078d4?style=flat-square" alt="Windows XInput" />
+  <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT" />
 </p>
 
 ---
 
-## Highlights
+### Why you'll love it
 
-- **Zero Decky Loader** — Runs purely on built-in SteamOS Python 3 + `systemd --user`, installed in `/var/lib/deck-controller` and `~/.local/share/deck-controller` so it survives SteamOS updates.
-- **Native SteamOS UI & Full Gamepad Navigation** — Integrates directly into **Quick Settings (`⋯` → ⚙)** and **`STEAM` → Settings → Bluetooth** as native SteamOS toggles. Navigate every option with the D-pad/stick and **`A`** button (no touch required) with automatic UI language detection (**English, Spanish, French, German, Portuguese, Italian**).
-- **Plug-and-Play Native Windows XInput + Graduated Rumble** — Presents the authentic Windows-mode Xbox One S Bluetooth HID descriptor (`045E:02FD`), binding natively to Windows `xinputhid.sys` / `GameInput` (`IG_00`) with full graduated left/right LRA rumble + Xbox Impulse Trigger rumble folded in. **Zero Windows drivers required.**
-- **Simultaneous Dual Trackpads (Plug-and-Play Mouse & Scroll)** — Exposes a second HID Top-Level Collection (`Report ID 0x05`) so Windows detects a native HID Mouse alongside your Xbox controller:
-  - **Right Trackpad**: smooth mouse cursor + left-click press
-  - **Left Trackpad**: vertical & horizontal scroll with subtle haptic ticks + right-click press
-  - **Back Paddles**: `R4 = A`, `R5 = B`, `L4 = X`, `L5 = Y` · **`STEAM`** = Xbox Guide
-- **Wired-Like Low Latency + Aggressive Battery Savings** — `MAX_IN_FLIGHT = 1` Bluetooth queue, `nice -15` process priority, no-sniff active link, `4W` APU TDP cap, `200 MHz` GPU lock, `2.4 GHz` CPU cap (no high-voltage boost spikes), and `balance_power` EPP — automatically restoring your Steam Deck's exact stock settings on exit.
-- **Dimmed Always-On Display (AOD) + Universal PC Game Hero Art** — Automatically dims the display ~1.5 s after connecting to show a faint neon battery ring + `%`, a subtle `Hold (•••) 2s to exit controller mode` hint, and (with the optional zero-dependency Windows companion) fullscreen dimmed HD Hero artwork of **any** game running on Windows (Steam, Xbox/Game Pass, Epic, GOG, standalone folders, emulators) with reactive neon ring color.
+- **Zero Decky Loader** — Lives natively inside **Quick Settings (`⋯` → ⚙)** and **`STEAM` → Settings → Bluetooth**, survives SteamOS updates, and navigates 100% with your D-pad & **`A`** button.
+- **True plug-and-play on Windows** — Shows up as a real **Xbox Wireless Controller** (native XInput + graduated rumble) *and* a **dual-trackpad mouse** (right pad = cursor + left-click, left pad = scroll + right-click) with zero extra Windows drivers.
+- **Wired-like latency, all-day battery** — Single-packet BT queue (`< 1 ms` buffering), `4W` TDP cap, and `200 MHz` GPU lock while connected — everything restores automatically when you exit.
+- **Smart dimmed display (AOD)** — Auto-dims after connecting to show a faint neon battery ring, live HD artwork of whatever PC game you're playing, and a subtle `Hold (•••) 2s to exit` hint.
+- **Speaks your language** — Automatically matches your Steam Deck UI language (EN, ES, FR, DE, PT, IT).
+
+---
+
+## Install
+
+Switch your Steam Deck to **Desktop Mode**, open **Konsole**, and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yeguacelestial/deck-controller/main/install.sh | bash
+```
+
+> Make sure you have a SteamOS password set first (`passwd` in Konsole if you've never set one). After installing, return to **Gaming Mode** (or reboot once if it's your first time enabling local CEF).
+
+### Pair once, then it's one toggle
+
+1. Open **`⋯` → Quick Settings (⚙)** → select **`Pair new device`**.
+2. On Windows, go to **Settings → Bluetooth & devices → Add device → `Xbox Wireless Controller`**.
+3. Next time, just flip **`Controller mode`** ON — it reconnects automatically and dims the screen.
+4. Done playing? **Hold `⋯` for 2 seconds** to jump right back to your Steam Deck.
 
 ---
 
@@ -39,86 +56,30 @@
 
 <table>
   <tr>
-    <td width="38%" align="center">
-      <img src="docs/images/quick-settings.png" alt="SteamOS Quick Settings Integration" />
-      <br /><sub><strong>Quick Settings (<code>⋯</code> → ⚙)</strong> — Native rows, full D-pad nav</sub>
+    <td width="35%" align="center">
+      <img src="docs/images/quick-settings.png" alt="Quick Settings" />
+      <br /><sub><strong>Quick Settings (<code>⋯</code> → ⚙)</strong></sub>
     </td>
-    <td width="62%" align="center">
-      <img src="docs/images/settings-bluetooth.png" alt="SteamOS Settings Bluetooth Integration" />
-      <br /><sub><strong>STEAM → Settings → Bluetooth</strong> — Native SteamOS toggles</sub>
+    <td width="65%" align="center">
+      <img src="docs/images/settings-bluetooth.png" alt="Settings Bluetooth" />
+      <br /><sub><strong>STEAM → Settings → Bluetooth</strong></sub>
     </td>
   </tr>
   <tr>
     <td colspan="2" align="center">
-      <img src="docs/images/dimmed-aod.png" alt="Dimmed Always-On Display with Reactive Battery Ring and Game Hero Cover" width="82%" />
-      <br /><sub><strong>Dimmed Always-On Display (AOD)</strong> — Faint reactive neon battery ring, fullscreen dimmed game Hero art, and subtle exit hint</sub>
+      <img src="docs/images/dimmed-aod.png" alt="Dimmed AOD with Game Cover" width="84%" />
+      <br /><sub><strong>Dimmed AOD</strong> — Faint reactive battery ring &amp; live PC game cover</sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## Installation on Steam Deck (No Decky Loader)
+## Optional: Show PC Game Covers on Dimmed Screen
 
-> **Prerequisites:** Make sure you have set a SteamOS user password (`passwd` in Konsole if you haven't set one yet).
+Want the dimmed screen to show live HD Hero artwork for **any** game you play on Windows (Steam, Game Pass, Epic, GOG, standalone games, emulators)?
 
-### Option 1 — One-Line Install (Recommended)
-
-Switch to **Desktop Mode**, open **Konsole**, and run:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/yeguacelestial/deck-controller/main/install.sh | bash
-```
-
-### Option 2 — Clone & Install
-
-```bash
-git clone https://github.com/yeguacelestial/deck-controller.git
-cd deck-controller
-./install.sh
-```
-
-### What `install.sh` does
-
-1. Installs the root-owned Bluetooth/power daemon to `/var/lib/deck-controller` (survives SteamOS updates).
-2. Adds a minimal least-privilege sudoers rule at `/etc/sudoers.d/zz-deck-controller` (validated via `visudo -cf`) allowing only `--profile *` and `--restore`.
-3. Installs the lightweight background UI bridge (`service.py`, ~14 MB RAM) and optional standalone GTK4 Desktop app (`app.py`) to `~/.local/share/deck-controller`.
-4. Enables Steam's built-in local CEF bridge (`~/.steam/steam/.cef-enable-remote-debugging`) — **no Decky Loader, no binaries patched**.
-5. Enables and starts `deck-controller.service` (`systemd --user`).
-
-> **First-time note:** If `.cef-enable-remote-debugging` was newly enabled, return to **Gaming Mode** (or reboot once) so Steam activates the native UI switches.
-
----
-
-## First-Time Pairing with Windows PC
-
-1. In Steam Deck **Gaming Mode**, open **`⋯` → Quick Settings (⚙)** (or **`STEAM` → Settings → Bluetooth**).
-2. Navigate down to **`Pair new device`** and press **`A`** (discoverable for 3 minutes).
-3. On Windows 11/10, open **Settings → Bluetooth & devices → Add device → Bluetooth**.
-4. Select **`Xbox Wireless Controller`**.
-5. Done! From now on, simply toggle **`Controller mode`** ON — it reconnects automatically to your PC and smoothly enters dimmed AOD mode.
-
----
-
-## Controls & Exiting Controller Mode
-
-| Action | Control |
-| --- | --- |
-| **Start / Stop Controller mode** | Toggle **`Controller mode`** in `⋯ → ⚙` or `STEAM → Settings → Bluetooth` |
-| **Exit immediately back to SteamOS** | **Hold `⋯` (Quick Access) for 2 seconds** |
-| **Temporarily wake dimmed screen (7s)** | Tap the dimmed screen (or short-press `⋯`) |
-| **Xbox Guide button** | `STEAM` button |
-| **Back paddles** | `R4 = A` · `R5 = B` · `L4 = X` · `L5 = Y` |
-| **Mouse cursor + Left Click** | Right Trackpad (touch to move, click to left-click) |
-| **Vertical/Horizontal Scroll + Right Click** | Left Trackpad (slide to scroll with haptics, click to right-click) |
-
----
-
-## Optional: Windows Universal Game Cover Sync
-
-Want your Steam Deck's dimmed AOD screen to automatically display the HD Hero artwork of whatever game you launch on Windows (Steam, Xbox/Game Pass, Epic, GOG, standalone folders, emulators) and clear automatically when you exit the game?
-
-On your **Windows PC** (requires Python 3.10+):
+On your Windows PC (Python 3.10+), run in PowerShell:
 
 ```powershell
 git clone https://github.com/yeguacelestial/deck-controller.git
@@ -126,51 +87,39 @@ cd deck-controller\windows
 powershell -ExecutionPolicy Bypass -File .\install-cover-sync.ps1
 ```
 
-- **Auto-discovers your Steam Deck** on your local network automatically (`steamdeck.local` + fast LAN probe on port `17892`), or pass `-DeckIP 192.168.x.x` to pin a specific IP.
-- Runs silently at logon via Windows Task Scheduler (`DeckControllerCoverSync`) with **~0% CPU** and **zero third-party Python packages**.
-- To uninstall on Windows: `powershell -ExecutionPolicy Bypass -File .\uninstall-cover-sync.ps1`.
+It auto-discovers your Steam Deck on Wi-Fi, runs silently at ~0% CPU, and clears the cover automatically when you close the game.
 
 ---
 
-## How It Works
+<details>
+<summary><strong>Controls &amp; Button Map</strong></summary>
 
-```mermaid
-flowchart LR
-    subgraph SteamDeck["Steam Deck (SteamOS — No Decky Loader)"]
-        UI["Steam Gaming Mode UI<br/>Quick Settings & Settings → Bluetooth"]
-        SVC["deck-controller.service<br/>(systemd --user · HTTP :17892 · Local CEF Bridge)"]
-        DAEMON["Root Daemon (/var/lib/deck-controller)<br/>sdcd Bluetooth HID (045E:02FD + Report 0x05)<br/>4W TDP / 200MHz GPU / nice -15"]
-        UI <-->|"Local CEF + REST"| SVC
-        SVC -->|"sudo -n python3 -I"| DAEMON
-    end
-    subgraph WindowsPC["Windows 11 / 10 PC"]
-        XINPUT["Native xinputhid.sys / GameInput<br/>Xbox Wireless Controller (IG_00) + HID Mouse (COL02)"]
-        SYNC["Optional Cover Sync (.pyw)<br/>Universal Game Detection → HD Hero Art"]
-    end
-    DAEMON <==>|"Low-Latency Bluetooth HID<br/>Inputs + Graduated Rumble"| XINPUT
-    SYNC -.->|"LAN HTTP POST /game & DELETE /game"| SVC
-```
+| Input | Function |
+| --- | --- |
+| **Hold `⋯` (2s)** | Exit Controller mode &amp; restore Steam Deck |
+| **Tap dimmed screen** | Temporarily wake screen (7s) |
+| **`STEAM` button** | Xbox Guide |
+| **`R4 / R5 / L4 / L5`** | `A / B / X / Y` |
+| **Right Trackpad** | Mouse cursor + Left-click |
+| **Left Trackpad** | Scroll (with haptics) + Right-click |
 
----
+</details>
 
-## Uninstall (Steam Deck)
+<details>
+<summary><strong>Uninstall</strong></summary>
 
-```bash
-./uninstall.sh
-```
-
-Or if you installed via one-liner:
-
+**Steam Deck:**
 ```bash
 curl -fsSL https://raw.githubusercontent.com/yeguacelestial/deck-controller/main/uninstall.sh | bash
 ```
 
-Everything is cleanly removed and your Steam Deck's stock Bluetooth, USB, CPU, GPU, and backlight settings are restored.
+**Windows Cover Sync:**
+```powershell
+powershell -ExecutionPolicy Bypass -File .\windows\uninstall-cover-sync.ps1
+```
+
+</details>
 
 ---
 
-## Credits & License
-
-- Built on top of the standalone `sdcd` daemon from [`jmedina21/deck-as-controller`](https://github.com/jmedina21/deck-as-controller) (MIT License), enhanced with native Windows-mode Xbox One S HID (`045E:02FD`), dual-trackpad HID mouse/scroll (`Report ID 0x05`), ultra-low-latency `MAX_IN_FLIGHT = 1`, BlueZ auto-trust, hardware low-latency power-saving, native SteamOS CEF UI integration (zero Decky Loader), and universal dimmed AOD Hero covers.
-- Windows-mode Xbox One S Bluetooth HID descriptor informed by [`atar-axis/xpadneo`](https://github.com/atar-axis/xpadneo).
-- Released under the **MIT License** — see [LICENSE](LICENSE).
+<sub>MIT License · Built on [`jmedina21/deck-as-controller`](https://github.com/jmedina21/deck-as-controller) with Windows-mode Xbox One S HID reference from [`atar-axis/xpadneo`](https://github.com/atar-axis/xpadneo).</sub>
