@@ -18,29 +18,45 @@
 
 ## Features
 
-### Native Quick Settings
-Lives directly inside **`⋯` → Quick Settings (⚙)** — zero Decky Loader. Navigate with your D-pad &amp; **`A`**, flip **Controller mode** on to reconnect automatically as an Xbox controller + dual-trackpad mouse, and automatically match any of SteamOS's **31 languages**.
+### Quick Settings
 
-<p align="center">
-  <img src="docs/images/quick-settings.png" alt="Native Quick Settings integration" width="100%" />
-</p>
+<img align="right" src="docs/images/quick-settings.png" alt="Quick Settings integration" width="285" hspace="24" />
+
+Lives directly inside **`⋯` → Quick Settings (⚙)** — navigates 100% with your D-pad &amp; **`A`**, with zero Decky Loader.
+
+- **Controller mode** — Connects to Windows as an Xbox controller &amp; dual-trackpad mouse, with live host status.
+- **Dimmed game cover** — Toggles live PC game artwork on the dimmed screen.
+- **Dimmed battery display** — Shows a faint battery ring instead of turning the backlight off.
+- **Pair new device** — Starts discovery as `Xbox Wireless Controller`.
+
+<br clear="both" />
 
 ---
 
-### Integrated Bluetooth Settings
-Also built into **`STEAM` → Settings → Bluetooth** with native toggles for **Dimmed game cover**, **Dimmed battery display**, and one-press **Pair new device** discovery as `Xbox Wireless Controller`.
+### Settings → Bluetooth
+
+Also built into **`STEAM` → Settings → Bluetooth** alongside your regular Bluetooth devices.
+
+- **Native SteamOS UI** — Matches Steam's switches, icons, and focus highlight with no external plugins.
+- **Inline descriptions &amp; status** — Shows clear setting descriptions and your active PC connection.
+- **All 31 SteamOS languages** — Automatically follows your Steam Deck's system language (including RTL).
 
 <p align="center">
-  <img src="docs/images/settings-bluetooth.png" alt="STEAM Settings Bluetooth integration" width="100%" />
+  <img src="docs/images/settings-bluetooth.png" alt="STEAM Settings Bluetooth integration" width="820" />
 </p>
 
 ---
 
 ### Auto-Dimmed Screen (AOD)
-Dims automatically once connected and lowers power draw (4W TDP cap &amp; 200 MHz GPU lock), displaying a faint reactive battery ring, the live artwork of the game running on your PC, and a **Hold `⋯` 2s** exit hint.
+
+Dims automatically once connected to save battery while you play on PC.
+
+- **Reactive battery ring** — Soft neon ring tinted to your game's artwork, with automatic power saving (`4W` TDP, `200 MHz` GPU).
+- **Live PC game cover** — Syncs HD artwork for your active Windows game (Steam, Game Pass, Epic, emulators).
+- **Exit hint** — Hold **`⋯`** for **2 seconds** anytime to exit Controller mode and return to SteamOS.
 
 <p align="center">
-  <img src="docs/images/dimmed-aod.png" alt="Auto-dimmed screen with battery ring and live PC game cover" width="100%" />
+  <img src="docs/images/dimmed-aod.png" alt="Auto-dimmed screen with battery ring and live PC game cover" width="820" />
 </p>
 
 <br />

@@ -18,29 +18,45 @@
 
 ## Funciones
 
-### Quick Settings nativo
-Vive directo en **`⋯` → Quick Settings (⚙)** sin usar Decky Loader. Se navega 100% con la cruceta y **`A`**, reconecta automático a Windows como control Xbox + mouse con ambos trackpads y se adapta a los **31 idiomas** de SteamOS.
+### Quick Settings
 
-<p align="center">
-  <img src="docs/images/quick-settings.png" alt="Integración nativa en Quick Settings" width="100%" />
-</p>
+<img align="right" src="docs/images/quick-settings.png" alt="Integración nativa en Quick Settings" width="285" hspace="24" />
+
+Vive directo en **`⋯` → Quick Settings (⚙)** — navegable 100% con la cruceta y **`A`**, sin Decky Loader.
+
+- **Controller mode** — Conecta a Windows como control Xbox y mouse con ambos trackpads, con estado en vivo.
+- **Dimmed game cover** — Activa la portada del juego de PC en la pantalla atenuada.
+- **Dimmed battery display** — Muestra un anillo tenue de batería en lugar de apagar la pantalla.
+- **Pair new device** — Inicia el emparejamiento como `Xbox Wireless Controller`.
+
+<br clear="both" />
 
 ---
 
-### Integrado en Settings → Bluetooth
-También aparece en **`STEAM` → Settings → Bluetooth** con switches nativos para **Portada al atenuar**, **Indicador de batería** y **Emparejar dispositivo** con un toque como `Xbox Wireless Controller`.
+### Settings → Bluetooth
+
+También integrado en **`STEAM` → Settings → Bluetooth** junto a tus demás dispositivos Bluetooth.
+
+- **UI nativa de SteamOS** — Mismos switches, íconos y foco de navegación que Steam, sin plugins externos.
+- **Descripciones y estado en vivo** — Explica cada opción y muestra el PC conectado actualmente.
+- **Los 31 idiomas de SteamOS** — Sigue automáticamente el idioma de tu Steam Deck (incluyendo RTL).
 
 <p align="center">
-  <img src="docs/images/settings-bluetooth.png" alt="Integración en Settings Bluetooth" width="100%" />
+  <img src="docs/images/settings-bluetooth.png" alt="Integración en Settings Bluetooth" width="820" />
 </p>
 
 ---
 
 ### Pantalla atenuada automática (AOD)
-Al conectar atenúa la pantalla y reduce el consumo (4W TDP y GPU a 200 MHz), mostrando un anillo tenue de batería, la portada en vivo del juego abierto en tu PC y el hint **Mantén `⋯` 2s** para salir.
+
+Se atenúa automáticamente al conectar para ahorrar batería mientras juegas en tu PC.
+
+- **Anillo reactivo de batería** — Aro neon adaptado a tu portada, con ahorro automático (`4W` TDP y GPU a `200 MHz`).
+- **Portada del juego en PC** — Sincroniza en vivo la portada HD de Windows (Steam, Game Pass, Epic, emuladores).
+- **Hint de salida** — Mantén **`⋯`** durante **2 segundos** para salir de Modo control y volver a SteamOS.
 
 <p align="center">
-  <img src="docs/images/dimmed-aod.png" alt="Pantalla atenuada con anillo de batería y portada del juego" width="100%" />
+  <img src="docs/images/dimmed-aod.png" alt="Pantalla atenuada con anillo de batería y portada del juego" width="820" />
 </p>
 
 <br />
