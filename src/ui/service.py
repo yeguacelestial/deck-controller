@@ -23,6 +23,11 @@ import threading
 import time
 import urllib.request
 
+_UI_DIR = os.path.dirname(os.path.abspath(__file__))
+if _UI_DIR not in sys.path:
+    sys.path.insert(0, _UI_DIR)
+from i18n import CEF_I18N, detect_steam_lang
+
 DAEMON_CMD = ["/usr/bin/sudo", "-n", "/usr/bin/python3", "-I", "/var/lib/deck-controller/run_daemon.py"]
 CONFIG_DIR = os.path.expanduser("~/.config/deck-controller")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "ui_config.json")
@@ -253,6 +258,7 @@ class XboxLinkManager:
                 "game_title": self.game_title,
                 "game_cover_ver": self.game_cover_ver,
                 "game_accent": self.game_accent,
+                "lang": detect_steam_lang(),
             }
 
     def _cancel_dim_timer(self):
@@ -276,7 +282,7 @@ class XboxLinkManager:
         try:
             self.inhibit_proc = subprocess.Popen(
                 ["systemd-inhibit", "--what=idle:sleep", "--who=Deck controller",
-                 "--why=Steam Deck actuando como control Xbox Bluetooth", "sleep", "infinity"],
+                 "--why=Steam Deck Bluetooth Xbox controller", "sleep", "infinity"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
         except OSError:
@@ -595,181 +601,85 @@ def cdp_eval(ws_url: str, expression: str):
 
 # ---------------- Injected Native Gaming Mode UI (QuickAccess + Settings + AOD) ----------------
 
-I18N_JS = r"""
-  const I18N = {
-    en: {
-      section: "Deck controller",
-      main: "Controller mode",
-      mainDesc: "Use Steam Deck as a Bluetooth Xbox controller for PC",
-      cover: "Dimmed game cover",
-      coverDesc: "Show current PC game artwork on dimmed screen",
-      aod: "Dimmed battery display",
-      aodDesc: "Show faint battery ring instead of turning screen completely off",
-      pair: "Pair new device",
-      pairDesc: "Make Steam Deck discoverable as Xbox Wireless Controller",
-      pairBtn: "Pair",
-      connected: "Connected",
-      connecting: "Connecting...",
-      pairing: "Pairing (3 min)...",
-      starting: "Starting...",
-      readyPair: "Ready to pair in Windows (Xbox Wireless Controller)",
-      error: "Error",
-      actToggle: "Toggle",
-      actPair: "Pair",
-      dim: "Dim",
-      disconnect: "Disconnect",
-      exitPre: "Hold",
-      exitPost: "2s to exit controller mode",
-    },
-    es: {
-      section: "Deck controller",
-      main: "Modo control",
-      mainDesc: "Usar Steam Deck como control Xbox Bluetooth para PC",
-      cover: "Portada al atenuar",
-      coverDesc: "Mostrar portada del juego de PC en la pantalla atenuada",
-      aod: "Indicador de batería",
-      aodDesc: "Mostrar anillo tenue de batería en lugar de apagar por completo",
-      pair: "Emparejar dispositivo",
-      pairDesc: "Hacer visible el Steam Deck como Xbox Wireless Controller",
-      pairBtn: "Emparejar",
-      connected: "Conectado",
-      connecting: "Conectando...",
-      pairing: "Emparejando (3 min)...",
-      starting: "Iniciando...",
-      readyPair: "Listo para emparejar en Windows (Xbox Wireless Controller)",
-      error: "Error",
-      actToggle: "Alternar",
-      actPair: "Emparejar",
-      dim: "Atenuar",
-      disconnect: "Desconectar",
-      exitPre: "Mantén",
-      exitPost: "2s para salir de modo control",
-    },
-    fr: {
-      section: "Deck controller",
-      main: "Mode manette",
-      mainDesc: "Utiliser le Steam Deck comme manette Xbox Bluetooth pour PC",
-      cover: "Jaquette en veille",
-      coverDesc: "Afficher l'illustration du jeu PC sur l'écran atténué",
-      aod: "Indicateur de batterie",
-      aodDesc: "Afficher l'anneau de batterie au lieu d'éteindre l'écran",
-      pair: "Associer un appareil",
-      pairDesc: "Rendre le Steam Deck visible en tant que Xbox Wireless Controller",
-      pairBtn: "Associer",
-      connected: "Connecté",
-      connecting: "Connexion...",
-      pairing: "Association (3 min)...",
-      starting: "Démarrage...",
-      readyPair: "Prêt à associer sous Windows (Xbox Wireless Controller)",
-      error: "Erreur",
-      actToggle: "Basculer",
-      actPair: "Associer",
-      dim: "Atténuer",
-      disconnect: "Déconnecter",
-      exitPre: "Maintenir",
-      exitPost: "2s pour quitter le mode manette",
-    },
-    de: {
-      section: "Deck controller",
-      main: "Controller-Modus",
-      mainDesc: "Steam Deck als Bluetooth-Xbox-Controller für PC verwenden",
-      cover: "Spielcover im Ruhemodus",
-      coverDesc: "Aktuelles PC-Spielcover auf gedimmtem Bildschirm anzeigen",
-      aod: "Akkuanzeige (AOD)",
-      aodDesc: "Dezenter Akkuring statt komplett ausgeschaltetem Bildschirm",
-      pair: "Neues Gerät koppeln",
-      pairDesc: "Steam Deck als Xbox Wireless Controller sichtbar machen",
-      pairBtn: "Koppeln",
-      connected: "Verbunden",
-      connecting: "Verbinden...",
-      pairing: "Koppeln (3 Min.)...",
-      starting: "Startet...",
-      readyPair: "Bereit zum Koppeln in Windows (Xbox Wireless Controller)",
-      error: "Fehler",
-      actToggle: "Umschalten",
-      actPair: "Koppeln",
-      dim: "Dimmen",
-      disconnect: "Trennen",
-      exitPre: "",
-      exitPost: "2s halten zum Beenden",
-    },
-    pt: {
-      section: "Deck controller",
-      main: "Modo controle",
-      mainDesc: "Usar o Steam Deck como controle Xbox Bluetooth para PC",
-      cover: "Capa na tela esmaecida",
-      coverDesc: "Mostrar arte do jogo de PC na tela esmaecida",
-      aod: "Indicador de bateria",
-      aodDesc: "Mostrar anel suave de bateria em vez de desligar a tela",
-      pair: "Parear dispositivo",
-      pairDesc: "Tornar o Steam Deck visível como Xbox Wireless Controller",
-      pairBtn: "Parear",
-      connected: "Conectado",
-      connecting: "Conectando...",
-      pairing: "Pareando (3 min)...",
-      starting: "Iniciando...",
-      readyPair: "Pronto para parear no Windows (Xbox Wireless Controller)",
-      error: "Erro",
-      actToggle: "Alternar",
-      actPair: "Parear",
-      dim: "Esmaecer",
-      disconnect: "Desconectar",
-      exitPre: "Segure",
-      exitPost: "2s para sair do modo controle",
-    },
-    it: {
-      section: "Deck controller",
-      main: "Modalità controller",
-      mainDesc: "Usa Steam Deck come controller Xbox Bluetooth per PC",
-      cover: "Copertina in attenuazione",
-      coverDesc: "Mostra copertina del gioco PC sullo schermo attenuato",
-      aod: "Indicatore batteria",
-      aodDesc: "Mostra anello batteria tenue invece di spegnere lo schermo",
-      pair: "Associa dispositivo",
-      pairDesc: "Rendi Steam Deck visibile come Xbox Wireless Controller",
-      pairBtn: "Associa",
-      connected: "Connesso",
-      connecting: "Connessione...",
-      pairing: "Associazione (3 min)...",
-      starting: "Avvio...",
-      readyPair: "Pronto per l'associazione in Windows (Xbox Wireless Controller)",
-      error: "Errore",
-      actToggle: "Attiva/Disattiva",
-      actPair: "Associa",
-      dim: "Attenua",
-      disconnect: "Disconnetti",
-      exitPre: "Tieni premuto",
-      exitPost: "2s per uscire",
-    },
+I18N_JS = (
+    "\n  const I18N = "
+    + json.dumps(CEF_I18N, ensure_ascii=False, separators=(",", ":"))
+    + r""";
+  const _LATAM_RE = /^(419|mx|ar|co|cl|pe|ve|ec|gt|cu|bo|do|hn|py|sv|ni|cr|pa|uy|pr|us)$/;
+  const _STEAM_EXACT = {
+    english:"en", spanish:"es", latam:"es-419", french:"fr", german:"de", italian:"it",
+    portuguese:"pt", brazilian:"pt-BR", schinese:"zh-CN", tchinese:"zh-TW",
+    japanese:"ja", koreana:"ko", korean:"ko", russian:"ru", ukrainian:"uk", polish:"pl",
+    dutch:"nl", swedish:"sv", norwegian:"no", danish:"da", finnish:"fi", czech:"cs",
+    hungarian:"hu", romanian:"ro", bulgarian:"bg", greek:"el", turkish:"tr", thai:"th",
+    vietnamese:"vi", indonesian:"id", malay:"ms", arabic:"ar"
+  };
+  const _PREFIX_MAP = {
+    en:"en", fr:"fr", de:"de", it:"it", ja:"ja", ko:"ko", ru:"ru", uk:"uk", pl:"pl",
+    nl:"nl", sv:"sv", no:"no", nb:"no", nn:"no", da:"da", fi:"fi", cs:"cs", hu:"hu",
+    ro:"ro", bg:"bg", el:"el", tr:"tr", th:"th", vi:"vi", id:"id", ms:"ms", ar:"ar"
   };
   function normLang(raw) {
-    const s = String(raw || "").toLowerCase();
-    if (s.startsWith("es") || s.includes("spanish") || s.includes("latam")) return "es";
-    if (s.startsWith("fr") || s.includes("french")) return "fr";
-    if (s.startsWith("de") || s.includes("german")) return "de";
-    if (s.startsWith("pt") || s.includes("portug") || s.includes("brazil")) return "pt";
-    if (s.startsWith("it") || s.includes("italian")) return "it";
+    const s = String(raw || "").trim().toLowerCase().split(".")[0].split("@")[0].replace(/_/g, "-");
+    if (!s) return "en";
+    if (_STEAM_EXACT[s]) return _STEAM_EXACT[s];
+    const parts = s.split("-").filter(Boolean);
+    const base = parts[0] || "";
+    const rest = parts.slice(1);
+    if (base === "zh" || s.includes("chinese")) {
+      if (rest.some(p => p === "tw" || p === "hk" || p === "mo" || p === "hant") || s.includes("tchinese")) return "zh-TW";
+      return "zh-CN";
+    }
+    if (base === "pt" || s.includes("portug") || s.includes("brazil")) {
+      if (rest.includes("br") || s.includes("brazil")) return "pt-BR";
+      return "pt";
+    }
+    if (base === "es" || s.includes("spanish") || s.includes("latam")) {
+      if (s.includes("latam") || rest.some(p => _LATAM_RE.test(p))) return "es-419";
+      return "es";
+    }
+    if (_PREFIX_MAP[base]) return _PREFIX_MAP[base];
+    for (const [k, v] of Object.entries(_STEAM_EXACT)) {
+      if (s.includes(k)) return v;
+    }
     return "en";
   }
-  function getStrings() {
+  function getLm() {
     try {
-      const lm = window.opener && window.opener.LocalizationManager;
-      const loc = lm && lm.m_rgLocalesToUse && lm.m_rgLocalesToUse[0];
-      if (loc) return I18N[normLang(loc)] || I18N.en;
+      if (window.LocalizationManager) return window.LocalizationManager;
+      if (window.opener && window.opener.LocalizationManager) return window.opener.LocalizationManager;
     } catch (e) {}
+    return null;
+  }
+  function getLang(st) {
+    try {
+      const lm = getLm();
+      const loc = lm && lm.m_rgLocalesToUse && lm.m_rgLocalesToUse[0];
+      if (loc) return normLang(loc);
+    } catch (e) {}
+    if (st && st.lang) return normLang(st.lang);
     try {
       const ql = new URLSearchParams(location.search).get("LANGUAGE");
-      if (ql) return I18N[normLang(ql)] || I18N.en;
+      if (ql) return normLang(ql);
     } catch (e) {}
-    return I18N[normLang(navigator.language)] || I18N.en;
+    try {
+      if (document.documentElement && document.documentElement.lang) {
+        return normLang(document.documentElement.lang);
+      }
+    } catch (e) {}
+    return normLang(navigator.language);
+  }
+  function getStrings(st) {
+    return I18N[getLang(st)] || I18N.en;
   }
 """
+)
 
 QUICKACCESS_JS = r"""
 (() => {
-  if (window.__XBOX_LINK_QA_V6__) return "already";
+  if (window.__XBOX_LINK_QA_V7__) return "already";
   if (window.__xlQaCleanup) { try { window.__xlQaCleanup(); } catch (e) {} }
-  window.__XBOX_LINK_QA_V6__ = true;
+  window.__XBOX_LINK_QA_V7__ = true;
   const API = "http://127.0.0.1:17892";
 """ + I18N_JS + r"""
   for (const sid of ["xbox-link-qa-style", "xbox-link-qa-style-v2", "xbox-link-qa-style-v3", "xbox-link-qa-style-v4"]) {
@@ -1062,6 +972,7 @@ QUICKACCESS_JS = r"""
   bindActivate(pairRow, () => post("/pair"));
 
   let mountedParentNode = null;
+  let mountedQaLang = null;
   let navCleanups = [];
 
   function unmountNav() {
@@ -1070,6 +981,7 @@ QUICKACCESS_JS = r"""
       try { fn(); } catch (e) {}
     }
     mountedParentNode = null;
+    mountedQaLang = null;
   }
 
   function mountIntoQuickAccess() {
@@ -1083,11 +995,12 @@ QUICKACCESS_JS = r"""
     }
     const tsNode = findNavNode(settingsTab);
     if (!tsNode || !tsNode.m_Tree) return;
-    if (mountedParentNode === tsNode) return;
+    const curLang = getLang(curState);
+    if (mountedParentNode === tsNode && mountedQaLang === curLang) return;
 
     unmountNav();
     try {
-      const s = getStrings();
+      const s = getStrings(curState);
       const tree = tsNode.m_Tree;
       const r1 = regNav(tree, tsNode, mainRow, {
         focusable: true, noFocusRing: true, navKey: "xl_qa_main",
@@ -1111,6 +1024,7 @@ QUICKACCESS_JS = r"""
       });
       navCleanups = [r4.cleanup, r3.cleanup, r2.cleanup, r1.cleanup];
       mountedParentNode = tsNode;
+      mountedQaLang = curLang;
       if (tsNode.EnsureChildrenSorted) tsNode.EnsureChildrenSorted(true);
     } catch (err) {
       unmountNav();
@@ -1120,8 +1034,9 @@ QUICKACCESS_JS = r"""
   window.__xlUpdateQA = function(st) {
     curState = st || {};
     mountIntoQuickAccess();
-    const s = getStrings();
+    const s = getStrings(curState);
     const on = !!st.enabled;
+    sec.dir = s.rtl ? "rtl" : "ltr";
 
     sec.querySelector("#xl-qa-hdr-v4").textContent = s.section;
     sec.querySelector("#xl-qa-main-lbl").textContent = s.main;
@@ -1163,19 +1078,19 @@ QUICKACCESS_JS = r"""
     unmountNav();
     sec.remove();
     style.remove();
-    delete window.__XBOX_LINK_QA_V6__;
+    delete window.__XBOX_LINK_QA_V7__;
   };
   mountIntoQuickAccess();
   fetch(API + "/state").then(r => r.json()).then(st => window.__xlUpdateQA(st)).catch(() => {});
-  return "installed_qa_v6";
+  return "installed_qa_v7";
 })()
 """
 
 BIGPICTURE_JS = r"""
 (() => {
-  if (window.__XBOX_LINK_BP_V8__) return "already";
+  if (window.__XBOX_LINK_BP_V9__) return "already";
   if (window.__xlBpCleanup) { try { window.__xlBpCleanup(); } catch (e) {} }
-  window.__XBOX_LINK_BP_V8__ = true;
+  window.__XBOX_LINK_BP_V9__ = true;
   const API = "http://127.0.0.1:17892";
 """ + I18N_JS + r"""
   for (const sid of ["xbox-link-bp-style", "xbox-link-bp-style-v2", "xbox-link-bp-style-v3", "xbox-link-bp-style-v4"]) {
@@ -1675,6 +1590,7 @@ BIGPICTURE_JS = r"""
   bindActivate(btPairRow, () => post("/pair"));
 
   let btMountedParentNode = null;
+  let btMountedLang = null;
   let btNavCleanups = [];
 
   function unmountBtNav() {
@@ -1683,15 +1599,24 @@ BIGPICTURE_JS = r"""
       try { fn(); } catch (e) {}
     }
     btMountedParentNode = null;
+    btMountedLang = null;
   }
 
   function getBtShowAllLabels() {
     const labels = new Set(["show all devices", "mostrar todos los dispositivos"]);
     try {
-      const lm = window.opener && window.opener.LocalizationManager;
+      const lm = getLm();
       if (lm && lm.LocalizeString) {
-        const s = lm.LocalizeString("#QuickAccess_Tab_Bluetooth_ShowAllDevices");
-        if (s && !s.startsWith("#")) labels.add(s.trim().toLowerCase());
+        for (const tok of [
+          "#QuickAccess_Tab_Bluetooth_ShowAllDevices",
+          "#Settings_Bluetooth_ShowAllDevices",
+          "#Settings_Bluetooth_PairedDevices",
+          "#Settings_Bluetooth_AvailableDevices",
+          "#Settings_Bluetooth_Enable",
+        ]) {
+          const s = lm.LocalizeString(tok);
+          if (s && !s.startsWith("#")) labels.add(s.trim().toLowerCase());
+        }
       }
     } catch (e) {}
     return labels;
@@ -1711,7 +1636,7 @@ BIGPICTURE_JS = r"""
       const t = (el.textContent || "").trim().toLowerCase();
       if (!t || !targets.has(t)) continue;
       const r = el.getBoundingClientRect();
-      if (r.width > 30 && r.height > 8 && r.x > 120) {
+      if (r.width > 30 && r.height > 8 && r.x > 260) {
         showAllEl = el;
         break;
       }
@@ -1744,11 +1669,12 @@ BIGPICTURE_JS = r"""
     if (btSec.parentElement !== hostEl) {
       hostEl.insertBefore(btSec, hostEl.firstChild);
     }
-    if (btMountedParentNode === containerNode) return;
+    const curLang = getLang(curState);
+    if (btMountedParentNode === containerNode && btMountedLang === curLang) return;
 
     unmountBtNav();
     try {
-      const s = getStrings();
+      const s = getStrings(curState);
       const tree = containerNode.m_Tree;
       const r1 = regNav(tree, containerNode, btMainRow, {
         focusable: true, noFocusRing: true, navKey: "xl_bt_main",
@@ -1772,6 +1698,7 @@ BIGPICTURE_JS = r"""
       });
       btNavCleanups = [r4.cleanup, r3.cleanup, r2.cleanup, r1.cleanup];
       btMountedParentNode = containerNode;
+      btMountedLang = curLang;
       if (containerNode.EnsureChildrenSorted) containerNode.EnsureChildrenSorted(true);
     } catch (err) {
       unmountBtNav();
@@ -1780,9 +1707,10 @@ BIGPICTURE_JS = r"""
 
   window.__xlUpdateBP = function(st) {
     curState = st || {};
-    const s = getStrings();
+    const s = getStrings(curState);
     const on = !!st.enabled;
     const dimmed = on && !!st.screen_off;
+    btSec.dir = s.rtl ? "rtl" : "ltr";
 
     // 1. Update Settings -> Bluetooth native rows
     btSec.querySelector("#xl-bt-hdr-v4").textContent = s.section;
@@ -1832,6 +1760,7 @@ BIGPICTURE_JS = r"""
     ringWrap.style.display = "flex";
     orb.style.display = "block";
     hintEl.style.display = "flex";
+    hintEl.dir = s.rtl ? "rtl" : "ltr";
     const preEl = overlay.querySelector("#xl-aod-hint-pre");
     preEl.textContent = s.exitPre || "";
     preEl.style.display = s.exitPre ? "inline" : "none";
@@ -1893,10 +1822,10 @@ BIGPICTURE_JS = r"""
     overlay.remove();
     btSec.remove();
     style.remove();
-    delete window.__XBOX_LINK_BP_V8__;
+    delete window.__XBOX_LINK_BP_V9__;
   };
   fetch(API + "/state").then(r => r.json()).then(st => window.__xlUpdateBP(st)).catch(() => {});
-  return "installed_bp_v8";
+  return "installed_bp_v9";
 })()
 """
 
@@ -1907,6 +1836,7 @@ class CefBridge:
     def __init__(self, mgr: XboxLinkManager):
         self.mgr = mgr
         self.injected_ids: set[str] = set()
+        self.target_roles: dict[str, str] = {}
         self.push_ev = threading.Event()
         self.stop_ev = threading.Event()
         self.last_targets: list[dict] = []
@@ -1922,6 +1852,40 @@ class CefBridge:
             return json.loads(raw)
         except Exception:
             return []
+
+    def _classify_target(self, t: dict) -> str:
+        """Language-independent CEF target classification (works in all 31 SteamOS locales)."""
+        tid = t.get("id", "")
+        if tid in self.target_roles:
+            return self.target_roles[tid]
+        title = t.get("title", "")
+        url = t.get("url", "")
+        ws = t.get("webSocketDebuggerUrl")
+        if title.startswith("QuickAccess"):
+            role = "qa"
+        elif title in ("Steam Big Picture Mode", "SP"):
+            role = "bp"
+        elif (
+            t.get("type") == "page"
+            and ws
+            and ("steamloopback.host" in url or url == "about:blank")
+            and not title.startswith(("SharedJSContext", "MainMenu", "notificationtoasts"))
+        ):
+            try:
+                wname = str(cdp_eval(ws, "window.name || ''") or "")
+            except Exception:
+                return "ignore"
+            if wname == "SP":
+                role = "bp"
+            elif wname.startswith("QuickAccess"):
+                role = "qa"
+            else:
+                role = "ignore"
+        else:
+            role = "ignore"
+        if tid:
+            self.target_roles[tid] = role
+        return role
 
     def _sync_once(self, force_scan: bool = False):
         now = time.monotonic()
@@ -1939,22 +1903,26 @@ class CefBridge:
             ws = t.get("webSocketDebuggerUrl")
             if not ws or not tid:
                 continue
+            role = self._classify_target(t)
+            if role == "ignore":
+                continue
             try:
-                if title.startswith("QuickAccess"):
+                if role == "qa":
                     if tid not in self.injected_ids:
                         cdp_eval(ws, QUICKACCESS_JS)
                         self.injected_ids.add(tid)
-                        log(f"Injected Xbox Link switch into {title}")
+                        log(f"Injected Deck Controller switch into {title}")
                     cdp_eval(ws, f"window.__xlUpdateQA && window.__xlUpdateQA({st_json})")
-                elif title == "Steam Big Picture Mode":
+                elif role == "bp":
                     if tid not in self.injected_ids:
                         cdp_eval(ws, BIGPICTURE_JS)
                         self.injected_ids.add(tid)
-                        log(f"Injected Xbox Link Settings/AOD overlay into {title}")
+                        log(f"Injected Deck Controller Settings/AOD overlay into {title}")
                     cdp_eval(ws, f"window.__xlUpdateBP && window.__xlUpdateBP({st_json})")
             except Exception:
                 # Target reloaded or closed; drop from cache so next scan re-injects cleanly
                 self.injected_ids.discard(tid)
+                self.target_roles.pop(tid, None)
                 self.last_targets = []
 
     def run(self):

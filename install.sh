@@ -63,7 +63,7 @@ else
     SRC_ROOT="${TMP_DL}/src"
 fi
 
-if [[ ! -f "${SRC_ROOT}/daemon/run_daemon.py" || ! -f "${SRC_ROOT}/ui/service.py" ]]; then
+if [[ ! -f "${SRC_ROOT}/daemon/run_daemon.py" || ! -f "${SRC_ROOT}/ui/service.py" || ! -f "${SRC_ROOT}/ui/i18n.py" ]]; then
     err "Incomplete source directory: ${SRC_ROOT}"
     exit 1
 fi
@@ -120,6 +120,7 @@ fi
 # 5. Install Gaming Mode service + standalone GTK4 app
 info "Installing native Gaming Mode UI service & standalone app to ${USER_SHARE}..."
 mkdir -p "${USER_SHARE}" "${USER_BIN}" "${SYSTEMD_USER_DIR}" "${HOME}/.local/share/applications"
+install -m 644 "${SRC_ROOT}/ui/i18n.py" "${USER_SHARE}/i18n.py"
 install -m 755 "${SRC_ROOT}/ui/service.py" "${USER_SHARE}/service.py"
 install -m 755 "${SRC_ROOT}/ui/app.py" "${USER_SHARE}/app.py"
 [[ -f "${SRC_ROOT}/ui/icon.svg" ]] && install -m 644 "${SRC_ROOT}/ui/icon.svg" "${USER_SHARE}/icon.svg"

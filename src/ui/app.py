@@ -15,6 +15,11 @@ import sys
 import threading
 import time
 
+_UI_DIR = os.path.dirname(os.path.abspath(__file__))
+if _UI_DIR not in sys.path:
+    sys.path.insert(0, _UI_DIR)
+from i18n import APP_I18N as I18N, detect_steam_lang
+
 DAEMON_CMD = ["/usr/bin/sudo", "-n", "/usr/bin/python3", "-I", "/var/lib/deck-controller/run_daemon.py"]
 CONFIG_DIR = os.path.expanduser("~/.config/deck-controller")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "ui_config.json")
@@ -165,7 +170,7 @@ class DaemonController:
             cmd.append("--no-screen-off")
         if debug:
             cmd.append("--debug")
-        self.on_log(f"Iniciando demonio: perfil={profile}")
+        self.on_log(f"Starting daemon: profile={profile}")
         proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -269,224 +274,6 @@ def read_battery() -> tuple[int, bool]:
         return cap, st == "Charging"
     except (OSError, ValueError):
         return 100, False
-
-
-I18N = {
-    "en": {
-        "brand": "DECK CONTROLLER",
-        "title": "Deck controller",
-        "settings": "Settings",
-        "cover_on": "Dimmed game cover:  On",
-        "cover_off": "Dimmed game cover:  Off",
-        "aod_on": "Dimmed screen:  Battery ring",
-        "aod_off": "Dimmed screen:  Backlight off",
-        "auto_on": "Auto dim on connect:  On",
-        "auto_off": "Auto dim on connect:  Off",
-        "pair_new": "Pair new PC",
-        "forget": "Forget devices",
-        "back": "Back",
-        "starting": "Starting...",
-        "restoring": "Restoring...",
-        "bt_win": "Bluetooth in Windows",
-        "exit": "Exit",
-        "rumble": "Rumble",
-        "trackpads": "Trackpads",
-        "screen": "Screen",
-        "no_conn": "Disconnected",
-        "pair": "Pair",
-        "connecting": "Connecting...",
-        "waiting": "Waiting",
-        "searching": "Searching for PC...",
-        "hint_screen": "screen",
-        "hint_hold": "hold",
-        "hint_exit": "exit",
-        "exit_pre": "Hold",
-        "exit_post": "2s to exit controller mode",
-    },
-    "es": {
-        "brand": "DECK CONTROLLER",
-        "title": "Deck controller",
-        "settings": "Ajustes",
-        "cover_on": "Portada al atenuar:  Sí",
-        "cover_off": "Portada al atenuar:  No",
-        "aod_on": "Reposo:  Batería tenue",
-        "aod_off": "Reposo:  Pantalla 0%",
-        "auto_on": "Atenuar al conectar:  Sí",
-        "auto_off": "Atenuar al conectar:  No",
-        "pair_new": "Emparejar nueva PC",
-        "forget": "Olvidar dispositivos",
-        "back": "Volver",
-        "starting": "Iniciando...",
-        "restoring": "Restaurando...",
-        "bt_win": "Bluetooth en Windows",
-        "exit": "Salir",
-        "rumble": "Vibración",
-        "trackpads": "Trackpads",
-        "screen": "Pantalla",
-        "no_conn": "Sin conexión",
-        "pair": "Emparejar",
-        "connecting": "Conectando...",
-        "waiting": "En espera",
-        "searching": "Buscando PC...",
-        "hint_screen": "pantalla",
-        "hint_hold": "mantener",
-        "hint_exit": "salir",
-        "exit_pre": "Mantén",
-        "exit_post": "2s para salir de modo control",
-    },
-    "fr": {
-        "brand": "DECK CONTROLLER",
-        "title": "Deck controller",
-        "settings": "Paramètres",
-        "cover_on": "Jaquette en veille:  Oui",
-        "cover_off": "Jaquette en veille:  Non",
-        "aod_on": "Veille:  Anneau batterie",
-        "aod_off": "Veille:  Écran éteint",
-        "auto_on": "Atténuer auto:  Oui",
-        "auto_off": "Atténuer auto:  Non",
-        "pair_new": "Associer un PC",
-        "forget": "Oublier appareils",
-        "back": "Retour",
-        "starting": "Démarrage...",
-        "restoring": "Restauration...",
-        "bt_win": "Bluetooth sous Windows",
-        "exit": "Quitter",
-        "rumble": "Vibrations",
-        "trackpads": "Trackpads",
-        "screen": "Écran",
-        "no_conn": "Déconnecté",
-        "pair": "Associer",
-        "connecting": "Connexion...",
-        "waiting": "En attente",
-        "searching": "Recherche du PC...",
-        "hint_screen": "écran",
-        "hint_hold": "maintenir",
-        "hint_exit": "quitter",
-        "exit_pre": "Maintenir",
-        "exit_post": "2s pour quitter le mode manette",
-    },
-    "de": {
-        "brand": "DECK CONTROLLER",
-        "title": "Deck controller",
-        "settings": "Einstellungen",
-        "cover_on": "Spielcover gedimmt:  Ein",
-        "cover_off": "Spielcover gedimmt:  Aus",
-        "aod_on": "Ruhemodus:  Akkuring",
-        "aod_off": "Ruhemodus:  Bildschirm aus",
-        "auto_on": "Auto-Dimmen:  Ein",
-        "auto_off": "Auto-Dimmen:  Aus",
-        "pair_new": "Neuen PC koppeln",
-        "forget": "Geräte vergessen",
-        "back": "Zurück",
-        "starting": "Startet...",
-        "restoring": "Wiederherstellen...",
-        "bt_win": "Bluetooth in Windows",
-        "exit": "Beenden",
-        "rumble": "Vibration",
-        "trackpads": "Trackpads",
-        "screen": "Bildschirm",
-        "no_conn": "Keine Verbindung",
-        "pair": "Koppeln",
-        "connecting": "Verbinden...",
-        "waiting": "Wartet",
-        "searching": "Suche PC...",
-        "hint_screen": "bildschirm",
-        "hint_hold": "halten",
-        "hint_exit": "beenden",
-        "exit_pre": "",
-        "exit_post": "2s halten zum Beenden",
-    },
-    "pt": {
-        "brand": "DECK CONTROLLER",
-        "title": "Deck controller",
-        "settings": "Configurações",
-        "cover_on": "Capa ao esmaecer:  Sim",
-        "cover_off": "Capa ao esmaecer:  Não",
-        "aod_on": "Tela:  Anel de bateria",
-        "aod_off": "Tela:  Apagada",
-        "auto_on": "Esmaecer ao conectar:  Sim",
-        "auto_off": "Esmaecer ao conectar:  Não",
-        "pair_new": "Parear novo PC",
-        "forget": "Esquecer dispositivos",
-        "back": "Voltar",
-        "starting": "Iniciando...",
-        "restoring": "Restaurando...",
-        "bt_win": "Bluetooth no Windows",
-        "exit": "Sair",
-        "rumble": "Vibração",
-        "trackpads": "Trackpads",
-        "screen": "Tela",
-        "no_conn": "Sem conexão",
-        "pair": "Parear",
-        "connecting": "Conectando...",
-        "waiting": "Aguardando",
-        "searching": "Procurando PC...",
-        "hint_screen": "tela",
-        "hint_hold": "segurar",
-        "hint_exit": "sair",
-        "exit_pre": "Segure",
-        "exit_post": "2s para sair do modo controle",
-    },
-    "it": {
-        "brand": "DECK CONTROLLER",
-        "title": "Deck controller",
-        "settings": "Impostazioni",
-        "cover_on": "Copertina attenuata:  Sì",
-        "cover_off": "Copertina attenuata:  No",
-        "aod_on": "Schermo:  Anello batteria",
-        "aod_off": "Schermo:  Spento",
-        "auto_on": "Attenua automaticamente:  Sì",
-        "auto_off": "Attenua automaticamente:  No",
-        "pair_new": "Associa nuovo PC",
-        "forget": "Dimentica dispositivi",
-        "back": "Indietro",
-        "starting": "Avvio...",
-        "restoring": "Ripristino...",
-        "bt_win": "Bluetooth su Windows",
-        "exit": "Esci",
-        "rumble": "Vibrazione",
-        "trackpads": "Trackpad",
-        "screen": "Schermo",
-        "no_conn": "Disconnesso",
-        "pair": "Associa",
-        "connecting": "Connessione...",
-        "waiting": "In attesa",
-        "searching": "Ricerca PC...",
-        "hint_screen": "schermo",
-        "hint_hold": "tieni",
-        "hint_exit": "esci",
-        "exit_pre": "Tieni premuto",
-        "exit_post": "2s per uscire",
-    },
-}
-
-
-def detect_steam_lang() -> str:
-    raw = ""
-    for reg in ("~/.steam/registry.vdf", "~/.local/share/Steam/registry.vdf"):
-        p = os.path.expanduser(reg)
-        if os.path.exists(p):
-            try:
-                with open(p, encoding="utf-8", errors="ignore") as f:
-                    m = re.search(r'"language"\s+"([^"]+)"', f.read(), re.IGNORECASE)
-                    if m:
-                        raw = m.group(1).strip().lower()
-                        break
-            except OSError:
-                pass
-    if not raw:
-        raw = (os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "en").lower()
-    if raw.startswith("es") or "spanish" in raw or "latam" in raw:
-        return "es"
-    if raw.startswith("fr") or "french" in raw:
-        return "fr"
-    if raw.startswith("de") or "german" in raw:
-        return "de"
-    if raw.startswith("pt") or "portug" in raw or "brazil" in raw:
-        return "pt"
-    if raw.startswith("it") or "italian" in raw:
-        return "it"
-    return "en"
 
 
 # ---------------- Cairo Vector & Glassmorphism Helpers ----------------
