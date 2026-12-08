@@ -41,6 +41,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Paired devices",
         "closeBtn": "Close",
         "modalSub": "Connect or pair a device",
+        "forgetBtn": "Forget",
     },
     "es": {
         "section": "Deck controller",
@@ -71,6 +72,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Dispositivos vinculados",
         "closeBtn": "Cerrar",
         "modalSub": "Conectar o emparejar un dispositivo",
+        "forgetBtn": "Olvidar",
     },
     "es-419": {
         "section": "Deck controller",
@@ -101,6 +103,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Dispositivos vinculados",
         "closeBtn": "Cerrar",
         "modalSub": "Conectar o emparejar un dispositivo",
+        "forgetBtn": "Olvidar",
     },
     "fr": {
         "section": "Deck controller",
@@ -131,6 +134,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Appareils associés",
         "closeBtn": "Fermer",
         "modalSub": "Connecter ou associer un appareil",
+        "forgetBtn": "Oublier",
     },
     "de": {
         "section": "Deck controller",
@@ -161,6 +165,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Gekoppelte Geräte",
         "closeBtn": "Schließen",
         "modalSub": "Gerät verbinden oder koppeln",
+        "forgetBtn": "Entfernen",
     },
     "it": {
         "section": "Deck controller",
@@ -191,6 +196,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Dispositivi associati",
         "closeBtn": "Chiudi",
         "modalSub": "Connetti o associa un dispositivo",
+        "forgetBtn": "Dimentica",
     },
     "pt": {
         "section": "Deck controller",
@@ -221,6 +227,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Dispositivos emparelhados",
         "closeBtn": "Fechar",
         "modalSub": "Ligar ou emparelhar um dispositivo",
+        "forgetBtn": "Esquecer",
     },
     "pt-BR": {
         "section": "Deck controller",
@@ -251,6 +258,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Dispositivos pareados",
         "closeBtn": "Fechar",
         "modalSub": "Conectar ou parear um dispositivo",
+        "forgetBtn": "Esquecer",
     },
     "zh-CN": {
         "section": "Deck controller",
@@ -281,6 +289,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "已配对设备",
         "closeBtn": "关闭",
         "modalSub": "连接或配对设备",
+        "forgetBtn": "忘记",
     },
     "zh-TW": {
         "section": "Deck controller",
@@ -311,6 +320,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "已配對裝置",
         "closeBtn": "關閉",
         "modalSub": "連線或配對裝置",
+        "forgetBtn": "忘記",
     },
     "ja": {
         "section": "Deck controller",
@@ -341,6 +351,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "ペアリング済みデバイス",
         "closeBtn": "閉じる",
         "modalSub": "デバイスを接続またはペアリング",
+        "forgetBtn": "削除",
     },
     "ko": {
         "section": "Deck controller",
@@ -371,6 +382,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "페어링된 기기",
         "closeBtn": "닫기",
         "modalSub": "기기 연결 또는 페어링",
+        "forgetBtn": "제거",
     },
     "ru": {
         "section": "Deck controller",
@@ -401,6 +413,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Сопряжённые устройства",
         "closeBtn": "Закрыть",
         "modalSub": "Подключить или связать устройство",
+        "forgetBtn": "Забыть",
     },
     "uk": {
         "section": "Deck controller",
@@ -431,6 +444,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Сполучені пристрої",
         "closeBtn": "Закрити",
         "modalSub": "Підключити або сполучити пристрій",
+        "forgetBtn": "Забути",
     },
     "pl": {
         "section": "Deck controller",
@@ -461,6 +475,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Sparowane urządzenia",
         "closeBtn": "Zamknij",
         "modalSub": "Połącz lub sparuj urządzenie",
+        "forgetBtn": "Zapomnij",
     },
     "nl": {
         "section": "Deck controller",
@@ -491,6 +506,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Gekoppelde apparaten",
         "closeBtn": "Sluiten",
         "modalSub": "Verbind of koppel een apparaat",
+        "forgetBtn": "Vergeten",
     },
     "sv": {
         "section": "Deck controller",
@@ -521,6 +537,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Parkopplade enheter",
         "closeBtn": "Stäng",
         "modalSub": "Anslut eller parkoppla en enhet",
+        "forgetBtn": "Glöm",
     },
     "no": {
         "section": "Deck controller",
@@ -551,6 +568,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Tilkoblede enheter",
         "closeBtn": "Lukk",
         "modalSub": "Koble til eller par en enhet",
+        "forgetBtn": "Glem",
     },
     "da": {
         "section": "Deck controller",
@@ -581,6 +599,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Parrede enheder",
         "closeBtn": "Luk",
         "modalSub": "Tilslut eller par en enhed",
+        "forgetBtn": "Glem",
     },
     "fi": {
         "section": "Deck controller",
@@ -611,6 +630,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Paritetut laitteet",
         "closeBtn": "Sulje",
         "modalSub": "Yhdistä tai parita laite",
+        "forgetBtn": "Unohda",
     },
     "cs": {
         "section": "Deck controller",
@@ -641,6 +661,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Spárovaná zařízení",
         "closeBtn": "Zavřít",
         "modalSub": "Připojit nebo spárovat zařízení",
+        "forgetBtn": "Zapomenout",
     },
     "hu": {
         "section": "Deck controller",
@@ -671,6 +692,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Párosított eszközök",
         "closeBtn": "Bezárás",
         "modalSub": "Eszköz csatlakoztatása vagy párosítása",
+        "forgetBtn": "Elfelejtés",
     },
     "ro": {
         "section": "Deck controller",
@@ -701,6 +723,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Dispozitive asociate",
         "closeBtn": "Închide",
         "modalSub": "Conectează sau asociază un dispozitiv",
+        "forgetBtn": "Uită",
     },
     "bg": {
         "section": "Deck controller",
@@ -731,6 +754,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Сдвоени устройства",
         "closeBtn": "Затвори",
         "modalSub": "Свързване или сдвояване на устройство",
+        "forgetBtn": "Забрави",
     },
     "el": {
         "section": "Deck controller",
@@ -761,6 +785,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Συζευγμένες συσκευές",
         "closeBtn": "Κλείσιμο",
         "modalSub": "Σύνδεση ή σύζευξη συσκευής",
+        "forgetBtn": "Διαγραφή",
     },
     "tr": {
         "section": "Deck controller",
@@ -791,6 +816,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Eşleştirilmiş cihazlar",
         "closeBtn": "Kapat",
         "modalSub": "Bir cihaza bağlan veya eşleştir",
+        "forgetBtn": "Unut",
     },
     "th": {
         "section": "Deck controller",
@@ -821,6 +847,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "อุปกรณ์ที่จับคู่แล้ว",
         "closeBtn": "ปิด",
         "modalSub": "เชื่อมต่อหรือจับคู่อุปกรณ์",
+        "forgetBtn": "ลบ",
     },
     "vi": {
         "section": "Deck controller",
@@ -851,6 +878,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Thiết bị đã ghép nối",
         "closeBtn": "Đóng",
         "modalSub": "Kết nối hoặc ghép nối thiết bị",
+        "forgetBtn": "Quên",
     },
     "id": {
         "section": "Deck controller",
@@ -881,6 +909,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Perangkat terpasang",
         "closeBtn": "Tutup",
         "modalSub": "Hubungkan atau pasangkan perangkat",
+        "forgetBtn": "Lupakan",
     },
     "ms": {
         "section": "Deck controller",
@@ -911,6 +940,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "Peranti digandingkan",
         "closeBtn": "Tutup",
         "modalSub": "Sambung atau ganding peranti",
+        "forgetBtn": "Lupa",
     },
     "ar": {
         "section": "Deck controller",
@@ -941,6 +971,7 @@ CEF_I18N: dict[str, dict] = {
         "pairedDevices": "الأجهزة المقترنة",
         "closeBtn": "إغلاق",
         "modalSub": "الاتصال بجهاز أو إقرانه",
+        "forgetBtn": "نسيان",
         "rtl": True,
     },
 }

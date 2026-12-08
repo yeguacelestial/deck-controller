@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Root-owned entry point for standalone Steam Deck Bluetooth Controller daemon."""
 import argparse
+import json
 import logging
 import os
+import re
 import sys
 
 APP_ROOT = "/var/lib/deck-controller"
 ALLOWED_SETTINGS_DIR = "/home/deck/.config/deck-controller"
 ALLOWED_PROFILES = {"xbox_elite", "dualsense_edge", "dualsense", "switch_pro", "steam"}
+MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
 
 if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
@@ -17,6 +20,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="deck-controller-daemon")
     parser.add_argument("--profile", default="xbox_elite", choices=sorted(ALLOWED_PROFILES))
     parser.add_argument("--restore", action="store_true")
+    parser.add_argument("--forget", default="", metavar="MAC")
     parser.add_argument("--screen-off", action="store_true", default=True)
     parser.add_argument("--no-screen-off", dest="screen_off", action="store_false")
     parser.add_argument("--debug", action="store_true")
@@ -33,6 +37,29 @@ def main() -> int:
         usb.remove_gadget()
         bluez.restore_stock()
         power.restore_power_save()
+        return 0
+
+    if args.forget:
+        mac = args.forget.strip().upper()
+        if not MAC_RE.match(mac):
+            return 2
+        from sdcd import bluez
+        bluez.forget_device_globally(mac)
+        for cfg_dir in (ALLOWED_SETTINGS_DIR, "/home/deck/.config/deck-xbox-controller"):
+            hp = os.path.join(cfg_dir, "hosts.json")
+            if os.path.isfile(hp):
+                try:
+                    with open(hp) as f:
+                        items = json.load(f)
+                    if isinstance(items, list):
+                        new_items = [h for h in items if str(h.get("address", "")).upper() != mac]
+                        if len(new_items) != len(items):
+                            tmp = hp + ".tmp"
+                            with open(tmp, "w") as f:
+                                json.dump(new_items, f, indent=2)
+                            os.replace(tmp, hp)
+                except (OSError, ValueError):
+                    pass
         return 0
 
     os.makedirs(ALLOWED_SETTINGS_DIR, exist_ok=True)

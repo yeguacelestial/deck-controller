@@ -100,6 +100,7 @@ TMP_SUDO="$(mktemp)"
 cat > "${TMP_SUDO}" <<EOF
 ${USER} ALL=(root) NOPASSWD: /usr/bin/python3 -I ${DAEMON_DIR}/run_daemon.py --restore
 ${USER} ALL=(root) NOPASSWD: /usr/bin/python3 -I ${DAEMON_DIR}/run_daemon.py --profile *
+${USER} ALL=(root) NOPASSWD: /usr/bin/python3 -I ${DAEMON_DIR}/run_daemon.py --forget *
 EOF
 if sudo visudo -cf "${TMP_SUDO}" >/dev/null 2>&1; then
     sudo install -m 0440 -o root -g root "${TMP_SUDO}" "${SUDOERS_FILE}"

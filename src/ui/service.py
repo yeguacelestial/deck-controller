@@ -14,6 +14,7 @@ import glob
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 import signal
 import socket
 import struct
@@ -34,6 +35,8 @@ CONFIG_FILE = os.path.join(CONFIG_DIR, "ui_config.json")
 LOG_FILE = os.path.join(CONFIG_DIR, "service.log")
 COVER_PATH = "/tmp/deck-controller-cover.img"
 COVER_META_PATH = "/tmp/deck-controller-cover.json"
+DROPIN_FILE = "/run/systemd/system/bluetooth.service.d/sd-controller.conf"
+MAC_RE = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 HTTP_PORT = 17892
 CEF_JSON_URL = "http://127.0.0.1:8080/json"
 
@@ -396,6 +399,7 @@ class XboxLinkManager:
                 self.error = ""
             self.backlight.restore()
             self._notify()
+            need_restore = True
             if proc and proc.poll() is None:
                 try:
                     if proc.stdin:
@@ -404,19 +408,24 @@ class XboxLinkManager:
                 except OSError:
                     pass
                 try:
-                    proc.wait(timeout=8)
+                    rc = proc.wait(timeout=10)
+                    if rc == 0 and not os.path.exists(DROPIN_FILE):
+                        need_restore = False
                 except subprocess.TimeoutExpired:
                     proc.terminate()
                     try:
                         proc.wait(timeout=4)
                     except subprocess.TimeoutExpired:
                         proc.kill()
-            try:
-                subprocess.run(list(DAEMON_CMD) + ["--restore"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-                spawn_wpctl_guard()
-            except Exception:
-                pass
+            elif proc is not None and proc.poll() == 0 and not os.path.exists(DROPIN_FILE):
+                need_restore = False
+            if need_restore:
+                try:
+                    subprocess.run(list(DAEMON_CMD) + ["--restore"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                    spawn_wpctl_guard()
+                except Exception:
+                    pass
             self._stop_inhibit()
             with self.lock:
                 self.hosts = self._load_hosts()
@@ -473,12 +482,56 @@ class XboxLinkManager:
                 self.backlight.dim(full_off=not bool(val))
         self._notify()
 
+    def forget_host(self, address: str):
+        addr = (address or "").strip().upper()
+        if not MAC_RE.match(addr):
+            return
+        with self.lock:
+            self.hosts = [h for h in self.hosts if str(h.get("address", "")).upper() != addr]
+            if self.target.upper() == addr:
+                self.target = ""
+            # Persist removal from hosts.json immediately so UI stays consistent even if sdcd is off
+            hp = os.path.join(CONFIG_DIR, "hosts.json")
+            try:
+                os.makedirs(CONFIG_DIR, exist_ok=True)
+                tmp = hp + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(self.hosts, f, indent=2)
+                os.replace(tmp, hp)
+            except OSError:
+                pass
+            if self.enabled and self.proc and self.proc.poll() is None:
+                self._send_locked({"cmd": "forget", "address": addr})
+        self._notify()
+        # Global SteamOS / BlueZ forget (D-Bus RemoveDevice + /var/lib/bluetooth storage & cache wipe)
+        ok = False
+        try:
+            res = subprocess.run(
+                list(DAEMON_CMD) + ["--forget", addr],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+            )
+            ok = res.returncode == 0
+        except Exception:
+            pass
+        if not ok:
+            try:
+                subprocess.run(
+                    ["bluetoothctl", "remove", addr],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=6,
+                )
+            except Exception:
+                pass
+        with self.lock:
+            self.hosts = [h for h in self._load_hosts() if str(h.get("address", "")).upper() != addr]
+        self._notify()
+        log(f"Globally forgot Bluetooth device {addr}.")
+
     def forget_all(self):
         with self.lock:
-            for h in list(self.hosts):
-                addr = h.get("address")
-                if addr:
-                    self._send_locked({"cmd": "forget", "address": addr})
+            addrs = [str(h.get("address", "")).strip() for h in list(self.hosts) if h.get("address")]
+        for addr in addrs:
+            self.forget_host(addr)
+        with self.lock:
             self._send_locked({"cmd": "pair"})
 
     def set_cover(self, title: str, raw: bytes | None):
@@ -529,7 +582,7 @@ class XboxLinkManager:
             kind = ev.get("type")
             if kind == "state":
                 with self.lock:
-                    if self.proc is not proc:
+                    if self.proc is not proc or not self.enabled:
                         return
                     prev = self.state
                     self.state = ev.get("state", "idle")
@@ -578,9 +631,38 @@ class XboxLinkManager:
                 with self.lock:
                     self.error = ev.get("message", "Error")
                 self._notify()
+            elif kind == "stopping":
+                reason = ev.get("reason", "")
+                if reason == "stopped from the Deck":
+                    with self.lock:
+                        if self.proc is proc:
+                            self._cancel_dim_timer()
+                            self.enabled = False
+                            self.state = "off"
+                            self.host = ""
+                            self.target = ""
+                            self.modal_open = False
+                            self.screen_off = False
+                            self.error = ""
+                    self.backlight.restore()
+                    self._notify()
+                    threading.Thread(target=self.stop, daemon=True).start()
+                    return
             elif kind == "stopped":
                 reason = ev.get("reason", "")
                 if reason == "stopped from the Deck":
+                    with self.lock:
+                        if self.proc is proc:
+                            self._cancel_dim_timer()
+                            self.enabled = False
+                            self.state = "off"
+                            self.host = ""
+                            self.target = ""
+                            self.modal_open = False
+                            self.screen_off = False
+                            self.error = ""
+                    self.backlight.restore()
+                    self._notify()
                     threading.Thread(target=self.stop, daemon=True).start()
                     return
                 elif reason.startswith("error"):
@@ -1257,9 +1339,9 @@ QUICKACCESS_JS = r"""
 
 BIGPICTURE_JS = r"""
 (() => {
-  if (window.__XBOX_LINK_BP_V14__) return "already";
+  if (window.__XBOX_LINK_BP_V15__) return "already";
   if (window.__xlBpCleanup) { try { window.__xlBpCleanup(); } catch (e) {} }
-  window.__XBOX_LINK_BP_V14__ = true;
+  window.__XBOX_LINK_BP_V15__ = true;
   const API = "http://127.0.0.1:17892";
 """ + I18N_JS + r"""
   for (const sid of ["xbox-link-bp-style", "xbox-link-bp-style-v2", "xbox-link-bp-style-v3", "xbox-link-bp-style-v4"]) {
@@ -1640,6 +1722,12 @@ BIGPICTURE_JS = r"""
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .xl-modal-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
     .xl-modal-pill {
       padding: 5px 14px;
       border-radius: 2px;
@@ -1648,6 +1736,7 @@ BIGPICTURE_JS = r"""
       font-size: 13.5px;
       font-weight: 500;
       flex-shrink: 0;
+      transition: background 0.08s ease, color 0.08s ease, box-shadow 0.08s ease;
     }
     .xl-modal-pill.active {
       background: rgba(26, 159, 255, 0.24);
@@ -1657,9 +1746,32 @@ BIGPICTURE_JS = r"""
       background: rgba(16, 232, 138, 0.20);
       color: #4af0a8;
     }
+    .xl-modal-pill.forget {
+      background: rgba(235, 72, 88, 0.14);
+      color: #ff8e99;
+    }
     .xl-modal-row.xl-focused .xl-modal-pill, .xl-modal-row.gpfocus .xl-modal-pill {
       background: #0e141b;
       color: #ffffff;
+    }
+    .xl-modal-row.xl-focused .xl-modal-pill.forget, .xl-modal-row.gpfocus .xl-modal-pill.forget {
+      background: rgba(217, 45, 62, 0.12);
+      color: #b42332;
+    }
+    .xl-modal-row.xl-focused.xl-sub-connect .xl-modal-pill.xl-modal-connect {
+      background: #0e141b;
+      color: #ffffff;
+      box-shadow: 0 0 0 2px #1a9fff;
+    }
+    .xl-modal-row.xl-focused.xl-sub-forget .xl-modal-pill.xl-modal-connect {
+      background: rgba(14, 20, 27, 0.12);
+      color: #3a4452;
+      box-shadow: none;
+    }
+    .xl-modal-row.xl-focused.xl-sub-forget .xl-modal-pill.forget {
+      background: #d92d3e;
+      color: #ffffff;
+      box-shadow: 0 0 0 2px rgba(217, 45, 62, 0.45);
     }
     #xl-modal-pair-banner-v10 {
       margin: 10px 24px 6px 24px;
@@ -1894,6 +2006,7 @@ BIGPICTURE_JS = r"""
   let modalHostRows = [];
   let modalAllRows = [];
   let modalFocusIdx = 0;
+  let modalSubAction = 0; // 0 = Connect, 1 = Forget (on host rows)
 
   function getFnc() {
     try {
@@ -1904,21 +2017,24 @@ BIGPICTURE_JS = r"""
   }
 
   function detectDirButtons(fnc) {
-    let up = 9, down = 10;
+    let up = 9, down = 10, left = 11, right = 12;
     try {
       const trees = fnc && fnc.m_ActiveContext && fnc.m_ActiveContext.m_rgGamepadNavigationTrees;
       const root = trees && trees.find(t => t && (t.m_Root || t.Root));
       const rn = root && (root.m_Root || root.Root);
       if (rn && typeof rn.ComputeRelativeDirection === "function") {
         for (let b = 0; b < 32; b++) {
-          const d = rn.ComputeRelativeDirection(b, 1);
-          // Steam RelativeDirection: 1 = FORWARD (DIR_DOWN), 2 = BACKWARD (DIR_UP)
-          if (d === 2) up = b;
-          else if (d === 1) down = b;
+          const dc = rn.ComputeRelativeDirection(b, 1);
+          // Steam RelativeDirection: 1 = FORWARD (DOWN/RIGHT), 2 = BACKWARD (UP/LEFT)
+          if (dc === 2) up = b;
+          else if (dc === 1) down = b;
+          const dr = rn.ComputeRelativeDirection(b, 2);
+          if (dr === 2) left = b;
+          else if (dr === 1) right = b;
         }
       }
     } catch (e) {}
-    return { up, down };
+    return { up, down, left, right };
   }
 
   function closeSideMenusBP() {
@@ -1930,16 +2046,30 @@ BIGPICTURE_JS = r"""
     } catch (e) {}
   }
 
-  function setModalFocus(idx) {
+  function setModalFocus(idx, sub) {
     if (!modalAllRows.length) return;
     modalFocusIdx = ((idx % modalAllRows.length) + modalAllRows.length) % modalAllRows.length;
+    const isHostRow = modalFocusIdx < modalHostRows.length;
+    modalSubAction = isHostRow ? (sub === 1 ? 1 : 0) : 0;
     for (let i = 0; i < modalAllRows.length; i++) {
       const active = i === modalFocusIdx;
       modalAllRows[i].classList.toggle("xl-focused", active);
       modalAllRows[i].classList.toggle("gpfocus", active);
+      modalAllRows[i].classList.toggle("xl-sub-connect", active && isHostRow && modalSubAction === 0);
+      modalAllRows[i].classList.toggle("xl-sub-forget", active && isHostRow && modalSubAction === 1);
       if (active) {
         try { modalAllRows[i].scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (e) {}
       }
+    }
+  }
+
+  function fireFocusedModalRow() {
+    const cur = modalAllRows[modalFocusIdx];
+    if (!cur) return;
+    if (modalFocusIdx < modalHostRows.length && modalSubAction === 1 && cur.__xlFireForget) {
+      cur.__xlFireForget();
+    } else if (cur.__xlFire) {
+      cur.__xlFire();
     }
   }
 
@@ -1964,16 +2094,23 @@ BIGPICTURE_JS = r"""
       }
       if (!isDown) return true;
       if (btn === dirs.up) {
-        setModalFocus(modalFocusIdx - 1);
+        setModalFocus(modalFocusIdx - 1, 0);
         return true;
       }
       if (btn === dirs.down) {
-        setModalFocus(modalFocusIdx + 1);
+        setModalFocus(modalFocusIdx + 1, 0);
+        return true;
+      }
+      if (btn === dirs.left && modalFocusIdx < modalHostRows.length) {
+        setModalFocus(modalFocusIdx, 0);
+        return true;
+      }
+      if (btn === dirs.right && modalFocusIdx < modalHostRows.length) {
+        setModalFocus(modalFocusIdx, 1);
         return true;
       }
       if (btn === 1) {
-        const cur = modalAllRows[modalFocusIdx];
-        if (cur && cur.__xlFire) cur.__xlFire();
+        fireFocusedModalRow();
         return true;
       }
       if (btn === 2) {
@@ -2044,11 +2181,33 @@ BIGPICTURE_JS = r"""
             </div>
             <div class="xl-modal-row-lbl"></div>
           </div>
-          <div class="xl-modal-pill"></div>
+          <div class="xl-modal-actions">
+            <div class="xl-modal-pill xl-modal-connect"></div>
+            <div class="xl-modal-pill forget xl-modal-forget"></div>
+          </div>
         `;
+        const connectPill = row.querySelector(".xl-modal-connect");
+        const forgetPill = row.querySelector(".xl-modal-forget");
         row.querySelector(".xl-modal-row-lbl").textContent = h.name || h.address || "PC";
-        row.querySelector(".xl-modal-pill").textContent = s.connectBtn;
+        connectPill.textContent = s.connectBtn;
+        forgetPill.textContent = s.forgetBtn || "Forget";
         bindActivate(row, () => post("/connect", { address: h.address }));
+        let lastForgetAt = 0;
+        const fireForget = () => {
+          const now = Date.now();
+          if (now - lastForgetAt < 350) return;
+          lastForgetAt = now;
+          post("/forget", { address: h.address });
+        };
+        row.__xlFireForget = fireForget;
+        forgetPill.addEventListener("click", (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          fireForget();
+        });
+        const rowIdx = modalHostRows.length;
+        connectPill.onpointerenter = () => setModalFocus(rowIdx, 0);
+        forgetPill.onpointerenter = () => setModalFocus(rowIdx, 1);
         modalHostsList.appendChild(row);
         modalHostRows.push(row);
       }
@@ -2056,12 +2215,12 @@ BIGPICTURE_JS = r"""
       modalAllRows = [...modalHostRows, modalPairRow, modalCloseRow];
       for (let i = 0; i < modalAllRows.length; i++) {
         const idx = i;
-        modalAllRows[i].onpointerenter = () => setModalFocus(idx);
+        modalAllRows[i].onpointerenter = () => setModalFocus(idx, 0);
       }
       modalOpenNow = true;
       modalHostSig = hostSig;
       modalLang = curLang;
-      setModalFocus(wasOpen ? Math.min(modalFocusIdx, modalAllRows.length - 1) : 0);
+      setModalFocus(wasOpen ? Math.min(modalFocusIdx, modalAllRows.length - 1) : 0, 0);
       attachModalInput();
     } else if (!modalCatchAll) {
       attachModalInput();
@@ -2070,17 +2229,19 @@ BIGPICTURE_JS = r"""
     const tgt = (st.target || "").toUpperCase();
     for (const row of modalHostRows) {
       const addr = (row.dataset.addr || "").toUpperCase();
-      const pill = row.querySelector(".xl-modal-pill");
+      const pill = row.querySelector(".xl-modal-connect");
       if (st.enabled && st.state === "connected" && addr && addr === tgt) {
         pill.textContent = s.connected;
-        pill.className = "xl-modal-pill ok";
+        pill.className = "xl-modal-pill xl-modal-connect ok";
       } else if (st.enabled && (st.state === "reconnecting" || st.state === "starting") && addr && addr === tgt) {
         pill.textContent = s.connecting;
-        pill.className = "xl-modal-pill active";
+        pill.className = "xl-modal-pill xl-modal-connect active";
       } else {
         pill.textContent = s.connectBtn;
-        pill.className = "xl-modal-pill";
+        pill.className = "xl-modal-pill xl-modal-connect";
       }
+      const fPill = row.querySelector(".xl-modal-forget");
+      if (fPill) fPill.textContent = s.forgetBtn || "Forget";
     }
   }
 
@@ -2089,13 +2250,16 @@ BIGPICTURE_JS = r"""
     if (e.key === "Escape") {
       e.stopPropagation(); e.preventDefault(); post("/modal/close");
     } else if (e.key === "ArrowUp") {
-      e.stopPropagation(); e.preventDefault(); setModalFocus(modalFocusIdx - 1);
+      e.stopPropagation(); e.preventDefault(); setModalFocus(modalFocusIdx - 1, 0);
     } else if (e.key === "ArrowDown") {
-      e.stopPropagation(); e.preventDefault(); setModalFocus(modalFocusIdx + 1);
+      e.stopPropagation(); e.preventDefault(); setModalFocus(modalFocusIdx + 1, 0);
+    } else if (e.key === "ArrowLeft" && modalFocusIdx < modalHostRows.length) {
+      e.stopPropagation(); e.preventDefault(); setModalFocus(modalFocusIdx, 0);
+    } else if (e.key === "ArrowRight" && modalFocusIdx < modalHostRows.length) {
+      e.stopPropagation(); e.preventDefault(); setModalFocus(modalFocusIdx, 1);
     } else if (e.key === "Enter") {
       e.stopPropagation(); e.preventDefault();
-      const cur = modalAllRows[modalFocusIdx];
-      if (cur && cur.__xlFire) cur.__xlFire();
+      fireFocusedModalRow();
     }
   }
   window.addEventListener("keydown", onModalKeyDown, true);
@@ -2422,10 +2586,10 @@ BIGPICTURE_JS = r"""
     overlay.remove();
     btSec.remove();
     style.remove();
-    delete window.__XBOX_LINK_BP_V14__;
+    delete window.__XBOX_LINK_BP_V15__;
   };
   fetch(API + "/state").then(r => r.json()).then(st => window.__xlUpdateBP(st)).catch(() => {});
-  return "installed_bp_v14";
+  return "installed_bp_v15";
 })()
 """
 
@@ -2637,7 +2801,17 @@ def start_http_server(mgr: XboxLinkManager) -> ThreadingHTTPServer:
                 mgr.wake_temporarily(7.0)
                 self._reply(200, b"ok")
             elif path == "/forget":
-                mgr.forget_all()
+                addr = ""
+                if raw:
+                    try:
+                        d = json.loads(raw.decode())
+                        addr = str(d.get("address", "")).strip()
+                    except Exception:
+                        addr = ""
+                if addr:
+                    threading.Thread(target=mgr.forget_host, args=(addr,), daemon=True).start()
+                else:
+                    threading.Thread(target=mgr.forget_all, daemon=True).start()
                 self._reply(200, b"ok")
             elif path == "/option":
                 try:

@@ -154,6 +154,8 @@ class Daemon:
             sys.stdout.flush()
 
     def emit_state(self):
+        if self.stopping.is_set():
+            return
         connectable = self._connectable_hosts()
         if self.link:
             state = "connected"
@@ -220,14 +222,16 @@ class Daemon:
         self.emit_state()
 
     def _forget(self, address: str):
-        if not self.hosts.get(address):
+        addr = (address or "").strip().upper()
+        if not addr:
             return
-        if self.link and self.link.address == address:
+        if self.link and self.link.address.upper() == addr:
             self.link.close()
-        self.hosts.forget(address)
-        if self.target == address:
+        self.hosts.forget(addr)
+        if (self.target or "").upper() == addr:
             self._init_target()
-        GLib.idle_add(lambda: self.adapter.remove_device(address) and False)
+        if self.adapter:
+            GLib.idle_add(lambda a=addr: (self.adapter.remove_device(a), False)[1])
         self.emit_state()
 
     # ---- lifecycle -------------------------------------------------------
@@ -270,7 +274,9 @@ class Daemon:
         if self.stopping.is_set():
             return
         self.stop_reason = reason
+        self.auto_reconnect = False
         self.stopping.set()
+        self.emit(type="stopping", reason=reason)
         if self.link:
             self.link.close()
         GLib.idle_add(self.loop.quit)
@@ -557,8 +563,8 @@ class Daemon:
                 qam_down_at = now
             elif qam and now - qam_down_at >= QAM_HOLD_STOP:
                 _safe(deck.rumble, 0, 200)
-                time.sleep(0.15)
                 self.stop("stopped from the Deck")
+                return
                 return
             elif not qam and qam_down_at is not None:
                 if qam_ours and now - qam_down_at <= QAM_TAP_MAX:

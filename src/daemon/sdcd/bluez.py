@@ -5,6 +5,7 @@ restore_stock() returns the Deck to its normal Bluetooth configuration.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -29,6 +30,63 @@ SAVED_PROPS = ("Pairable", "PairableTimeout", "Discoverable", "DiscoverableTimeo
 
 PROFILE_PATH = "/sdc/profile"
 AGENT_PATH = "/sdc/agent"
+
+
+MAC_RE = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
+
+
+def forget_device_globally(address: str, bus=None) -> bool:
+    """Remove a Bluetooth device globally from BlueZ D-Bus and /var/lib/bluetooth storage + cache."""
+    addr = (address or "").strip().upper()
+    if not MAC_RE.match(addr):
+        return False
+    dev_suffix = "/dev_" + addr.replace(":", "_")
+    if bus is None:
+        bus = dbus.SystemBus()
+    try:
+        mgr = dbus.Interface(bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
+        objs = mgr.GetManagedObjects()
+        adapters = [str(p) for p, ifaces in objs.items() if "org.bluez.Adapter1" in ifaces]
+        for adapter_path in adapters:
+            dev_path = adapter_path + dev_suffix
+            if dev_path in objs:
+                try:
+                    dbus.Interface(bus.get_object("org.bluez", dev_path), "org.bluez.Device1").Disconnect()
+                except dbus.DBusException:
+                    pass
+                try:
+                    dbus.Interface(bus.get_object("org.bluez", dev_path), "org.freedesktop.DBus.Properties").Set(
+                        "org.bluez.Device1", "Trusted", dbus.Boolean(False)
+                    )
+                except dbus.DBusException:
+                    pass
+                try:
+                    dbus.Interface(bus.get_object("org.bluez", adapter_path), "org.bluez.Adapter1").RemoveDevice(dev_path)
+                except dbus.DBusException:
+                    pass
+    except dbus.DBusException:
+        pass
+
+    # Also erase any lingering BlueZ disk record & cache entry so "Show all devices" never resurrects it
+    bt_root = "/var/lib/bluetooth"
+    try:
+        if os.path.isdir(bt_root):
+            for adapter_dir in os.listdir(bt_root):
+                if not MAC_RE.match(adapter_dir.upper()):
+                    continue
+                base = os.path.join(bt_root, adapter_dir)
+                dev_dir = os.path.join(base, addr)
+                if os.path.isdir(dev_dir):
+                    shutil.rmtree(dev_dir, ignore_errors=True)
+                cache_file = os.path.join(base, "cache", addr)
+                if os.path.isfile(cache_file):
+                    try:
+                        os.unlink(cache_file)
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+    return True
 
 
 def gamepad_mode_active() -> bool:
@@ -317,13 +375,8 @@ class Adapter:
             return False
 
     def remove_device(self, address: str):
-        """Drop the pairing (link key) for `address`, if any."""
-        path = "/org/bluez/hci0/dev_" + address.upper().replace(":", "_")
-        adapter = dbus.Interface(self.bus.get_object("org.bluez", "/org/bluez/hci0"), "org.bluez.Adapter1")
-        try:
-            adapter.RemoveDevice(path)
-        except dbus.DBusException:
-            pass
+        """Drop the pairing (link key) and cached BlueZ record for `address` globally."""
+        forget_device_globally(address, bus=self.bus)
 
     def trust_device(self, address: str):
         path = "/org/bluez/hci0/dev_" + address.upper().replace(":", "_")
