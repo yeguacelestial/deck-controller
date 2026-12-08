@@ -33,6 +33,7 @@ CONFIG_DIR = os.path.expanduser("~/.config/deck-controller")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "ui_config.json")
 LOG_FILE = os.path.join(CONFIG_DIR, "service.log")
 COVER_PATH = "/tmp/deck-controller-cover.img"
+COVER_META_PATH = "/tmp/deck-controller-cover.json"
 HTTP_PORT = 17892
 CEF_JSON_URL = "http://127.0.0.1:8080/json"
 
@@ -210,8 +211,24 @@ class XboxLinkManager:
         self.game_cover_ver = 0
         self.game_accent = "#10e88a"
         self.has_cover = False
+        self._load_cached_cover()
         self.dim_timer: threading.Timer | None = None
         self.on_change_cb = None
+
+    def _load_cached_cover(self):
+        if not os.path.exists(COVER_PATH):
+            return
+        try:
+            meta = {}
+            if os.path.exists(COVER_META_PATH):
+                with open(COVER_META_PATH, encoding="utf-8") as f:
+                    meta = json.load(f)
+            self.game_title = str(meta.get("title", ""))[:60]
+            self.game_accent = str(meta.get("accent", "")) or extract_accent_hex(COVER_PATH)
+            self.has_cover = True
+            self.game_cover_ver = 1
+        except Exception:
+            pass
 
     def _load_cfg(self) -> dict:
         defaults = {"auto_screen_off": True, "aod_battery": True, "aod_game_cover": True}
@@ -466,11 +483,12 @@ class XboxLinkManager:
 
     def set_cover(self, title: str, raw: bytes | None):
         if not raw:
-            try:
-                if os.path.exists(COVER_PATH):
-                    os.remove(COVER_PATH)
-            except OSError:
-                pass
+            for fp in (COVER_PATH, COVER_META_PATH):
+                try:
+                    if os.path.exists(fp):
+                        os.remove(fp)
+                except OSError:
+                    pass
             with self.lock:
                 self.has_cover = False
                 self.game_title = ""
@@ -484,6 +502,11 @@ class XboxLinkManager:
             f.write(raw)
         os.replace(tmp, COVER_PATH)
         accent = extract_accent_hex(COVER_PATH)
+        try:
+            with open(COVER_META_PATH, "w", encoding="utf-8") as f:
+                json.dump({"title": title, "accent": accent}, f)
+        except OSError:
+            pass
         with self.lock:
             self.has_cover = True
             self.game_title = title
@@ -1232,9 +1255,9 @@ QUICKACCESS_JS = r"""
 
 BIGPICTURE_JS = r"""
 (() => {
-  if (window.__XBOX_LINK_BP_V11__) return "already";
+  if (window.__XBOX_LINK_BP_V14__) return "already";
   if (window.__xlBpCleanup) { try { window.__xlBpCleanup(); } catch (e) {} }
-  window.__XBOX_LINK_BP_V11__ = true;
+  window.__XBOX_LINK_BP_V14__ = true;
   const API = "http://127.0.0.1:17892";
 """ + I18N_JS + r"""
   for (const sid of ["xbox-link-bp-style", "xbox-link-bp-style-v2", "xbox-link-bp-style-v3", "xbox-link-bp-style-v4"]) {
@@ -1862,56 +1885,101 @@ BIGPICTURE_JS = r"""
   bindActivate(modalPairRow, () => post("/pair"));
   bindActivate(modalCloseRow, () => post("/modal/close"));
 
-  let modalNavCleanups = [];
+  let modalCatchAll = null;
   let modalOpenNow = false;
   let modalHostSig = "";
   let modalLang = "";
   let modalHostRows = [];
-  let modalPrevFocus = null;
+  let modalAllRows = [];
+  let modalFocusIdx = 0;
 
-  function findActiveNavTree() {
-    if (btMountedParentNode && btMountedParentNode.m_Tree) return btMountedParentNode.m_Tree;
+  function getFnc() {
     try {
-      const op = window.opener;
-      const fnc = (op && op.FocusNavController) || window.FocusNavController;
-      const ctx = fnc && fnc.m_ActiveContext;
-      const trees = ctx && ctx.m_rgGamepadNavigationTrees;
-      if (trees && trees.length) {
-        for (let i = trees.length - 1; i >= 0; i--) {
-          if (trees[i] && (trees[i].m_Root || trees[i].Root)) return trees[i];
+      return (window.opener && window.opener.FocusNavController) || window.FocusNavController || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function detectDirButtons(fnc) {
+    let up = 9, down = 10;
+    try {
+      const trees = fnc && fnc.m_ActiveContext && fnc.m_ActiveContext.m_rgGamepadNavigationTrees;
+      const root = trees && trees.find(t => t && (t.m_Root || t.Root));
+      const rn = root && (root.m_Root || root.Root);
+      if (rn && typeof rn.ComputeRelativeDirection === "function") {
+        for (let b = 0; b < 32; b++) {
+          const d = rn.ComputeRelativeDirection(b, 1);
+          // Steam RelativeDirection: 1 = FORWARD (DIR_DOWN), 2 = BACKWARD (DIR_UP)
+          if (d === 2) up = b;
+          else if (d === 1) down = b;
         }
       }
     } catch (e) {}
-    const focEls = document.querySelectorAll(".Focusable");
-    for (let i = 0; i < focEls.length; i++) {
-      if (focEls[i].closest("#xl-modal-v10")) continue;
-      const n = findNavNode(focEls[i]);
-      if (n && n.m_Tree && (n.m_Tree.m_Root || n.m_Tree.Root)) return n.m_Tree;
-    }
-    return null;
+    return { up, down };
   }
 
-  function focusNavNode(node) {
-    if (!node) return;
+  function closeSideMenusBP() {
     try {
-      if (typeof node.BTakeFocus === "function") node.BTakeFocus(0);
-      else if (typeof node.TakeFocus === "function") node.TakeFocus(0);
+      const op = window.opener;
+      if (op && op.SteamUIStore && typeof op.SteamUIStore.CloseSideMenus === "function") {
+        op.SteamUIStore.CloseSideMenus();
+      }
     } catch (e) {}
   }
 
-  function unmountModalNav(restoreFocus) {
-    while (modalNavCleanups.length) {
-      const fn = modalNavCleanups.pop();
-      try { fn(); } catch (e) {}
+  function setModalFocus(idx) {
+    if (!modalAllRows.length) return;
+    modalFocusIdx = ((idx % modalAllRows.length) + modalAllRows.length) % modalAllRows.length;
+    for (let i = 0; i < modalAllRows.length; i++) {
+      const active = i === modalFocusIdx;
+      modalAllRows[i].classList.toggle("xl-focused", active);
+      modalAllRows[i].classList.toggle("gpfocus", active);
+      if (active) {
+        try { modalAllRows[i].scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (e) {}
+      }
     }
-    if (restoreFocus && modalPrevFocus) {
-      try {
-        if (modalPrevFocus.m_element && modalPrevFocus.m_element.isConnected) {
-          focusNavNode(modalPrevFocus);
-        }
-      } catch (e) {}
-      modalPrevFocus = null;
+  }
+
+  function detachModalInput() {
+    if (modalCatchAll) {
+      try { modalCatchAll.Unregister(); } catch (e) {}
+      modalCatchAll = null;
     }
+  }
+
+  function attachModalInput() {
+    detachModalInput();
+    const fnc = getFnc();
+    if (!fnc || typeof fnc.SetCatchAllGamepadInput !== "function") return;
+    const dirs = detectDirButtons(fnc);
+    modalCatchAll = fnc.SetCatchAllGamepadInput((btn, isDown) => {
+      if (!modalOpenNow) return false;
+      // Allow Steam (27) & QAM (28) to pass through while closing the modal cleanly
+      if (btn === 27 || btn === 28) {
+        if (isDown) post("/modal/close");
+        return false;
+      }
+      if (!isDown) return true;
+      if (btn === dirs.up) {
+        setModalFocus(modalFocusIdx - 1);
+        return true;
+      }
+      if (btn === dirs.down) {
+        setModalFocus(modalFocusIdx + 1);
+        return true;
+      }
+      if (btn === 1) {
+        const cur = modalAllRows[modalFocusIdx];
+        if (cur && cur.__xlFire) cur.__xlFire();
+        return true;
+      }
+      if (btn === 2) {
+        post("/modal/close");
+        return true;
+      }
+      return true;
+    });
   }
 
   function syncModal(st, s) {
@@ -1942,9 +2010,9 @@ BIGPICTURE_JS = r"""
 
     if (!wantOpen) {
       if (modalOpenNow) {
-        modalBackdrop.classList.remove("visible");
-        unmountModalNav(true);
         modalOpenNow = false;
+        modalBackdrop.classList.remove("visible");
+        detachModalInput();
       }
       return;
     }
@@ -1954,11 +2022,7 @@ BIGPICTURE_JS = r"""
 
     if (needRebuild) {
       const wasOpen = modalOpenNow;
-      const tree = findActiveNavTree();
-      if (!wasOpen && tree) {
-        modalPrevFocus = tree.m_lastFocusNode || null;
-      }
-      unmountModalNav(false);
+      closeSideMenusBP();
 
       modalHostsList.innerHTML = "";
       modalHostRows = [];
@@ -1987,51 +2051,18 @@ BIGPICTURE_JS = r"""
         modalHostRows.push(row);
       }
 
-      const rootNode = tree ? (tree.m_Root || tree.Root) : null;
-      if (tree && rootNode) {
-        try {
-          const onCancel = () => { post("/modal/close"); return true; };
-          const scope = regNav(tree, rootNode, modalBox, {
-            focusable: false,
-            noFocusRing: true,
-            retainFocus: true,
-            navKey: "xl_modal_scope",
-            onCancelButton: onCancel,
-          });
-          const regs = [scope];
-          let firstNode = null;
-          for (let i = 0; i < modalHostRows.length; i++) {
-            const r = regNav(tree, scope.node, modalHostRows[i], {
-              focusable: true, noFocusRing: true, navKey: "xl_modal_host_" + i,
-              actionDescriptionMap: { 1: s.actConnect, 2: s.closeBtn },
-              onCancelButton: onCancel,
-            });
-            if (!firstNode) firstNode = r.node;
-            regs.push(r);
-          }
-          const rPair = regNav(tree, scope.node, modalPairRow, {
-            focusable: true, noFocusRing: true, navKey: "xl_modal_pair",
-            actionDescriptionMap: { 1: s.actPair, 2: s.closeBtn },
-            onCancelButton: onCancel,
-          });
-          if (!firstNode) firstNode = rPair.node;
-          regs.push(rPair);
-          const rClose = regNav(tree, scope.node, modalCloseRow, {
-            focusable: true, noFocusRing: true, navKey: "xl_modal_close",
-            actionDescriptionMap: { 1: s.closeBtn, 2: s.closeBtn },
-            onCancelButton: onCancel,
-          });
-          regs.push(rClose);
-          modalNavCleanups = regs.reverse().map(r => r.cleanup);
-          if (scope.node.EnsureChildrenSorted) scope.node.EnsureChildrenSorted(true);
-          requestAnimationFrame(() => focusNavNode(firstNode));
-        } catch (err) {
-          unmountModalNav(false);
-        }
+      modalAllRows = [...modalHostRows, modalPairRow, modalCloseRow];
+      for (let i = 0; i < modalAllRows.length; i++) {
+        const idx = i;
+        modalAllRows[i].onpointerenter = () => setModalFocus(idx);
       }
       modalOpenNow = true;
       modalHostSig = hostSig;
       modalLang = curLang;
+      setModalFocus(wasOpen ? Math.min(modalFocusIdx, modalAllRows.length - 1) : 0);
+      attachModalInput();
+    } else if (!modalCatchAll) {
+      attachModalInput();
     }
 
     const tgt = (st.target || "").toUpperCase();
@@ -2052,10 +2083,17 @@ BIGPICTURE_JS = r"""
   }
 
   function onModalKeyDown(e) {
-    if (modalOpenNow && e.key === "Escape") {
-      e.stopPropagation();
-      e.preventDefault();
-      post("/modal/close");
+    if (!modalOpenNow) return;
+    if (e.key === "Escape") {
+      e.stopPropagation(); e.preventDefault(); post("/modal/close");
+    } else if (e.key === "ArrowUp") {
+      e.stopPropagation(); e.preventDefault(); setModalFocus(modalFocusIdx - 1);
+    } else if (e.key === "ArrowDown") {
+      e.stopPropagation(); e.preventDefault(); setModalFocus(modalFocusIdx + 1);
+    } else if (e.key === "Enter") {
+      e.stopPropagation(); e.preventDefault();
+      const cur = modalAllRows[modalFocusIdx];
+      if (cur && cur.__xlFire) cur.__xlFire();
     }
   }
   window.addEventListener("keydown", onModalKeyDown, true);
@@ -2376,16 +2414,16 @@ BIGPICTURE_JS = r"""
   window.__xlBpCleanup = () => {
     mo.disconnect();
     window.removeEventListener("keydown", onModalKeyDown, true);
-    unmountModalNav(false);
+    detachModalInput();
     unmountBtNav();
     modalBackdrop.remove();
     overlay.remove();
     btSec.remove();
     style.remove();
-    delete window.__XBOX_LINK_BP_V11__;
+    delete window.__XBOX_LINK_BP_V14__;
   };
   fetch(API + "/state").then(r => r.json()).then(st => window.__xlUpdateBP(st)).catch(() => {});
-  return "installed_bp_v11";
+  return "installed_bp_v14";
 })()
 """
 
