@@ -1,10 +1,10 @@
-"""Xbox Wireless Controller (Windows mode, 045E:02FD) + Dual-Trackpad Mouse over Bluetooth Classic.
+"""Steam Deck Controller (Windows XInput mode, 045E:0B05) + Dual-Trackpad Mouse over Bluetooth Classic.
 
 Top-Level Collection 1 (Reports 0x01, 0x02, 0x03, 0x04):
-  Exact Microsoft Xbox One S Wireless Windows-mode HID descriptor (045E:02FD)
+  Microsoft Xbox Wireless Windows-mode HID descriptor (paired as 045E:0B05)
   so Windows' inbox xinputhid.sys / GameInput binds natively as an XInput
-  controller with full vibration/rumble in Gears of War: E-Day, Game Pass,
-  Steam, and every Windows XInput/DirectInput game.
+  controller with full vibration/rumble in Game Pass, Steam, and every
+  Windows XInput/DirectInput game.
 
 Top-Level Collection 2 (Report 0x05):
   Standard Plug-and-Play HID Mouse + Vertical/Horizontal Scroll driven by both
@@ -273,8 +273,8 @@ class Xbox(Profile):
     id = "xbox_elite"
     label = "Steam Deck Controller"
     vendor_id = 0x045E
-    product_id = 0x02FD
-    version = 0x0903
+    product_id = 0x0B05
+    version = 0x0515
     bt_name = "Steam Deck Controller"
     service_name = "Steam Deck Controller"
     provider = "Microsoft"

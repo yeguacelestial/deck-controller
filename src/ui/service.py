@@ -752,9 +752,9 @@ I18N_JS = (
 
 QUICKACCESS_JS = r"""
 (() => {
-  if (window.__XBOX_LINK_QA_V8__) return "already";
+  if (window.__XBOX_LINK_QA_V9__) return "already";
   if (window.__xlQaCleanup) { try { window.__xlQaCleanup(); } catch (e) {} }
-  window.__XBOX_LINK_QA_V8__ = true;
+  window.__XBOX_LINK_QA_V9__ = true;
   const API = "http://127.0.0.1:17892";
 """ + I18N_JS + r"""
   for (const sid of ["xbox-link-qa-style", "xbox-link-qa-style-v2", "xbox-link-qa-style-v3", "xbox-link-qa-style-v4"]) {
@@ -1008,7 +1008,7 @@ QUICKACCESS_JS = r"""
       </div>
       <div class="xl-sw" id="xl-qa-main-sw"><div class="xl-sw-thumb"></div></div>
     </div>
-    <div id="xl-qa-hosts-v8" style="display:flex;flex-direction:column;"></div>
+    <div id="xl-qa-hosts-v8" style="display:none;flex-direction:column;"></div>
     <div class="xl-qa-row-v4 Focusable" id="xl-qa-cover-v4" tabindex="0">
       <div class="xl-qa-label-wrap">
         <div class="xl-qa-ico">
@@ -1089,12 +1089,14 @@ QUICKACCESS_JS = r"""
   }
 
   function qaHostList(st) {
-    const hs = Array.isArray(st && st.hosts) ? st.hosts : [];
+    if (!st || !st.enabled) return [];
+    const hs = Array.isArray(st.hosts) ? st.hosts : [];
     return hs.length > 1 ? hs : [];
   }
 
   function rebuildQaHostRows(hosts, s) {
     hostsBox.innerHTML = "";
+    hostsBox.style.display = hosts.length ? "flex" : "none";
     hostRows = [];
     for (const h of hosts) {
       const row = document.createElement("div");
@@ -1245,11 +1247,11 @@ QUICKACCESS_JS = r"""
     unmountNav();
     sec.remove();
     style.remove();
-    delete window.__XBOX_LINK_QA_V8__;
+    delete window.__XBOX_LINK_QA_V9__;
   };
   mountIntoQuickAccess();
   fetch(API + "/state").then(r => r.json()).then(st => window.__xlUpdateQA(st)).catch(() => {});
-  return "installed_qa_v8";
+  return "installed_qa_v9";
 })()
 """
 

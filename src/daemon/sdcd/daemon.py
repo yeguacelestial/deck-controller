@@ -314,22 +314,34 @@ class Daemon:
         return True
 
     def _on_host_paired(self, address: str):
-        """Called as soon as Windows completes SSP pairing while pairing window is open.
+        """Called when a host completes SSP pairing while the pairing window is open.
 
-        Windows often stops at 'Paired' without opening L2CAP HID itself; we immediately
-        close pairing and initiate the outgoing HID link so the controller connects in <1s.
+        Give Windows a few seconds to finish SDP discovery and Plug-and-Play HID
+        driver setup (xinputhid / HidBth) without racing it. If the host connects
+        L2CAP HID on its own, _listen_loop accepts it immediately; otherwise we
+        close pairing and initiate the outgoing HID link after the grace period.
         """
         if self.link or self.stopping.is_set():
             return
         name = self.adapter.device_name(address) if self.adapter else address
-        log.info("newly paired host %s (%s) — initiating HID link", name, address)
+        log.info("newly paired host %s (%s) — waiting for host HID setup", name, address)
         self.hosts.remember(address, name, self.profile.id)
         self.target = address
         self.auto_reconnect = True
-        if self.adapter:
-            self.adapter.close_pairing()
-        self.reconnect_now.set()
         self.emit_state()
+
+        def _delayed_connect():
+            if self.stopping.is_set():
+                return False
+            if self.adapter and self.adapter.pairing_open():
+                self.adapter.close_pairing()
+            if not self.link and self.target == address:
+                log.info("host %s did not initiate HID after pairing — connecting outgoing", address)
+                self.reconnect_now.set()
+            self.emit_state()
+            return False
+
+        GLib.timeout_add_seconds(4, _delayed_connect)
 
     def _open_pairing(self):
         self.auto_reconnect = False
