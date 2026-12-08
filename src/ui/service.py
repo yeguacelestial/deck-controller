@@ -1232,9 +1232,9 @@ QUICKACCESS_JS = r"""
 
 BIGPICTURE_JS = r"""
 (() => {
-  if (window.__XBOX_LINK_BP_V10__) return "already";
+  if (window.__XBOX_LINK_BP_V11__) return "already";
   if (window.__xlBpCleanup) { try { window.__xlBpCleanup(); } catch (e) {} }
-  window.__XBOX_LINK_BP_V10__ = true;
+  window.__XBOX_LINK_BP_V11__ = true;
   const API = "http://127.0.0.1:17892";
 """ + I18N_JS + r"""
   for (const sid of ["xbox-link-bp-style", "xbox-link-bp-style-v2", "xbox-link-bp-style-v3", "xbox-link-bp-style-v4"]) {
@@ -1878,13 +1878,25 @@ BIGPICTURE_JS = r"""
       const trees = ctx && ctx.m_rgGamepadNavigationTrees;
       if (trees && trees.length) {
         for (let i = trees.length - 1; i >= 0; i--) {
-          if (trees[i] && trees[i].Root) return trees[i];
+          if (trees[i] && (trees[i].m_Root || trees[i].Root)) return trees[i];
         }
       }
     } catch (e) {}
-    const anyFoc = document.querySelector(".Focusable");
-    const n = findNavNode(anyFoc);
-    return n && n.m_Tree ? n.m_Tree : null;
+    const focEls = document.querySelectorAll(".Focusable");
+    for (let i = 0; i < focEls.length; i++) {
+      if (focEls[i].closest("#xl-modal-v10")) continue;
+      const n = findNavNode(focEls[i]);
+      if (n && n.m_Tree && (n.m_Tree.m_Root || n.m_Tree.Root)) return n.m_Tree;
+    }
+    return null;
+  }
+
+  function focusNavNode(node) {
+    if (!node) return;
+    try {
+      if (typeof node.BTakeFocus === "function") node.BTakeFocus(0);
+      else if (typeof node.TakeFocus === "function") node.TakeFocus(0);
+    } catch (e) {}
   }
 
   function unmountModalNav(restoreFocus) {
@@ -1894,8 +1906,8 @@ BIGPICTURE_JS = r"""
     }
     if (restoreFocus && modalPrevFocus) {
       try {
-        if (modalPrevFocus.m_element && modalPrevFocus.m_element.isConnected && modalPrevFocus.TakeFocus) {
-          modalPrevFocus.TakeFocus(0);
+        if (modalPrevFocus.m_element && modalPrevFocus.m_element.isConnected) {
+          focusNavNode(modalPrevFocus);
         }
       } catch (e) {}
       modalPrevFocus = null;
@@ -1975,12 +1987,14 @@ BIGPICTURE_JS = r"""
         modalHostRows.push(row);
       }
 
-      if (tree && tree.Root) {
+      const rootNode = tree ? (tree.m_Root || tree.Root) : null;
+      if (tree && rootNode) {
         try {
           const onCancel = () => { post("/modal/close"); return true; };
-          const scope = regNav(tree, tree.Root, modalBox, {
+          const scope = regNav(tree, rootNode, modalBox, {
             focusable: false,
             noFocusRing: true,
+            retainFocus: true,
             navKey: "xl_modal_scope",
             onCancelButton: onCancel,
           });
@@ -2010,7 +2024,7 @@ BIGPICTURE_JS = r"""
           regs.push(rClose);
           modalNavCleanups = regs.reverse().map(r => r.cleanup);
           if (scope.node.EnsureChildrenSorted) scope.node.EnsureChildrenSorted(true);
-          if (firstNode && firstNode.TakeFocus) firstNode.TakeFocus(0);
+          requestAnimationFrame(() => focusNavNode(firstNode));
         } catch (err) {
           unmountModalNav(false);
         }
@@ -2368,10 +2382,10 @@ BIGPICTURE_JS = r"""
     overlay.remove();
     btSec.remove();
     style.remove();
-    delete window.__XBOX_LINK_BP_V10__;
+    delete window.__XBOX_LINK_BP_V11__;
   };
   fetch(API + "/state").then(r => r.json()).then(st => window.__xlUpdateBP(st)).catch(() => {});
-  return "installed_bp_v10";
+  return "installed_bp_v11";
 })()
 """
 
