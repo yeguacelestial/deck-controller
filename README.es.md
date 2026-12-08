@@ -27,7 +27,7 @@ Vive directo en **`⋯` → Quick Settings (⚙)** — navegable 100% con la cru
 - **Controller mode** — Conecta a Windows como control Xbox y mouse con ambos trackpads, con estado en vivo.
 - **Dimmed game cover** — Activa la portada del juego de PC en la pantalla atenuada.
 - **Dimmed battery display** — Muestra un anillo tenue de batería en lugar de apagar la pantalla.
-- **Pair new device** — Inicia el emparejamiento como `Xbox Wireless Controller`.
+- **Pair new device** — Abre un modal nativo para elegir una PC vinculada o emparejar como `Steam Deck Controller`.
 
 <br clear="both" />
 
@@ -76,7 +76,7 @@ curl -fsSL https://raw.githubusercontent.com/yeguacelestial/deck-controller/main
 **2. Empareja una sola vez**
 
 - Abre **`⋯` → Quick Settings (⚙) → Emparejar dispositivo**.
-- En Windows, ve a **Bluetooth y dispositivos → Agregar dispositivo → `Xbox Wireless Controller`**.
+- En Windows, ve a **Bluetooth y dispositivos → Agregar dispositivo → `Steam Deck Controller`**.
 
 <br />
 
@@ -110,7 +110,7 @@ Instala Deck Controller desde https://github.com/yeguacelestial/deck-controller 
    curl -fsSL https://raw.githubusercontent.com/yeguacelestial/deck-controller/main/install.sh | bash
 2. Verifica que `deck-controller.service` quede activo y que la integración nativa en Quick Settings y Settings → Bluetooth esté instalada.
 3. Pregúntame si también quiero las portadas de juegos de PC en la pantalla atenuada; si digo que sí, ejecuta `windows/install-cover-sync.ps1` en mi PC con Windows.
-4. Guíame para emparejar `Xbox Wireless Controller` en el Bluetooth de Windows y confirma que Modo control funcione.
+4. Guíame para emparejar `Steam Deck Controller` en el Bluetooth de Windows y confirma que Modo control funcione.
 ```
 
 <br />

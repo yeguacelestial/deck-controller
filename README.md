@@ -27,7 +27,7 @@ Lives directly inside **`⋯` → Quick Settings (⚙)** — navigates 100% with
 - **Controller mode** — Connects to Windows as an Xbox controller &amp; dual-trackpad mouse, with live host status.
 - **Dimmed game cover** — Toggles live PC game artwork on the dimmed screen.
 - **Dimmed battery display** — Shows a faint battery ring instead of turning the backlight off.
-- **Pair new device** — Starts discovery as `Xbox Wireless Controller`.
+- **Pair new device** — Opens a native modal to pick a paired PC or start discovery as `Steam Deck Controller`.
 
 <br clear="both" />
 
@@ -76,7 +76,7 @@ curl -fsSL https://raw.githubusercontent.com/yeguacelestial/deck-controller/main
 **2. Pair once**
 
 - Open **`⋯` → Quick Settings (⚙) → Pair new device**.
-- On Windows, go to **Bluetooth & devices → Add device → `Xbox Wireless Controller`**.
+- On Windows, go to **Bluetooth & devices → Add device → `Steam Deck Controller`**.
 
 <br />
 
@@ -110,7 +110,7 @@ Install Deck Controller from https://github.com/yeguacelestial/deck-controller o
    curl -fsSL https://raw.githubusercontent.com/yeguacelestial/deck-controller/main/install.sh | bash
 2. Verify `deck-controller.service` is active and the native Quick Settings / Bluetooth Settings integration is installed.
 3. Ask if I also want live PC game covers on the dimmed screen; if yes, run `windows/install-cover-sync.ps1` on my Windows PC.
-4. Walk me through pairing `Xbox Wireless Controller` in Windows Bluetooth settings and confirm Controller mode works.
+4. Walk me through pairing `Steam Deck Controller` in Windows Bluetooth settings and confirm Controller mode works.
 ```
 
 <br />

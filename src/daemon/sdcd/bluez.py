@@ -72,9 +72,15 @@ def enter_gamepad_mode(profile: Profile):
     os.makedirs(DROPIN_DIR, exist_ok=True)
     with open("/etc/bluetooth/main.conf") as f:
         conf = f.read()
+    # Strip any existing JustWorksRepairing setting so our 'confirm' policy always wins
+    conf = "\n".join(
+        ln for ln in conf.splitlines()
+        if not ln.lstrip().startswith("JustWorksRepairing")
+    ) + "\n"
     identity = (f"[General]\nClass = {GAMEPAD_CLASS}\n"
                 f"DeviceID = usb:{profile.vendor_id:04X}:{profile.product_id:04X}:{profile.version:04X}\n"
-                f"Name = {profile.bt_name}\n")
+                f"Name = {profile.bt_name}\n"
+                f"JustWorksRepairing = confirm\n")
     conf = conf.replace("[General]\n", identity, 1) if "[General]\n" in conf else identity + conf
     with open(f"{RUN_DIR}/main.conf", "w") as f:
         f.write(conf)
@@ -180,16 +186,18 @@ class _Agent(dbus.service.Object):
 
     @dbus.service.method("org.bluez.Agent1", in_signature="os", out_signature="")
     def AuthorizeService(self, device, uuid):
-        pass
+        self.adapter.trust_path(device)
 
     @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="s")
     def RequestPinCode(self, device):
         self._check()
+        self.adapter.trust_path(device)
         return "0000"
 
     @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="u")
     def RequestPasskey(self, device):
         self._check()
+        self.adapter.trust_path(device)
         return dbus.UInt32(0)
 
     @dbus.service.method("org.bluez.Agent1", in_signature="ouq", out_signature="")
@@ -203,10 +211,12 @@ class _Agent(dbus.service.Object):
     @dbus.service.method("org.bluez.Agent1", in_signature="ou", out_signature="")
     def RequestConfirmation(self, device, passkey):
         self._check()
+        self.adapter.trust_path(device)
 
     @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="")
     def RequestAuthorization(self, device):
         self._check()
+        self.adapter.trust_path(device)
 
     @dbus.service.method("org.bluez.Agent1", in_signature="", out_signature="")
     def Cancel(self):
@@ -216,8 +226,9 @@ class _Agent(dbus.service.Object):
 class Adapter:
     """The Deck's Bluetooth adapter while acting as a gamepad. Needs a GLib main loop."""
 
-    def __init__(self, bus, profile: Profile):
+    def __init__(self, bus, profile: Profile, on_paired=None):
         self.bus = bus
+        self.on_paired = on_paired
         self.pairing_until = 0.0
         obj = bus.get_object("org.bluez", "/org/bluez/hci0")
         self.props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
@@ -237,9 +248,37 @@ class Adapter:
         agents = dbus.Interface(bluez, "org.bluez.AgentManager1")
         agents.RegisterAgent(AGENT_PATH, "NoInputNoOutput")
         agents.RequestDefaultAgent(AGENT_PATH)
+        bus.add_signal_receiver(
+            self._on_props_changed,
+            dbus_interface="org.freedesktop.DBus.Properties",
+            signal_name="PropertiesChanged",
+            path_keyword="path",
+        )
         # Stored alias would override the Name from main.conf.
         self._set("Alias", "")
         self.close_pairing()
+
+    def _on_props_changed(self, interface, changed, invalidated, path=None):
+        if interface != "org.bluez.Device1" or not path:
+            return
+        if not self.pairing_open():
+            return
+        if changed.get("Paired"):
+            self.trust_path(path)
+            dev_prefix = "/org/bluez/hci0/dev_"
+            if str(path).startswith(dev_prefix) and self.on_paired:
+                addr = str(path)[len(dev_prefix):].replace("_", ":").upper()
+                try:
+                    self.on_paired(addr)
+                except Exception:
+                    pass
+
+    def trust_path(self, path: str):
+        try:
+            props = dbus.Interface(self.bus.get_object("org.bluez", path), "org.freedesktop.DBus.Properties")
+            props.Set("org.bluez.Device1", "Trusted", dbus.Boolean(True))
+        except dbus.DBusException:
+            pass
 
     @property
     def mac_bytes(self) -> bytes:
@@ -247,8 +286,17 @@ class Adapter:
 
     def open_pairing(self, seconds: int):
         self.pairing_until = time.monotonic() + seconds
+        self._set("Powered", True)
+        self._set("PairableTimeout", dbus.UInt32(0))
         self._set("Pairable", True)
         self._set("DiscoverableTimeout", dbus.UInt32(seconds))
+        # Pulse Discoverable off->on if already on so BlueZ refreshes the timeout & EIR broadcast
+        try:
+            if bool(self.props.Get("org.bluez.Adapter1", "Discoverable")):
+                self._set("Discoverable", False)
+                time.sleep(0.08)
+        except dbus.DBusException:
+            pass
         self._set("Discoverable", True)
 
     def close_pairing(self):
@@ -258,6 +306,15 @@ class Adapter:
 
     def pairing_open(self) -> bool:
         return time.monotonic() < self.pairing_until
+
+    def is_paired(self, address: str) -> bool:
+        """True if BlueZ currently holds a pairing (link key) for `address`."""
+        path = "/org/bluez/hci0/dev_" + address.upper().replace(":", "_")
+        try:
+            props = dbus.Interface(self.bus.get_object("org.bluez", path), "org.freedesktop.DBus.Properties")
+            return bool(props.Get("org.bluez.Device1", "Paired"))
+        except dbus.DBusException:
+            return False
 
     def remove_device(self, address: str):
         """Drop the pairing (link key) for `address`, if any."""

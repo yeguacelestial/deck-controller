@@ -849,6 +849,10 @@ class XboxLinkApp(Gtk.Application):
             self.ctrl.send({"cmd": "pair"})
         elif action == "exit":
             self.shutdown()
+        elif action.startswith("host:"):
+            addr = action[5:]
+            if addr:
+                self.ctrl.send({"cmd": "connect", "address": addr})
 
     def _cancel_blank_timer(self):
         if self.blank_timer_id is not None:
@@ -901,7 +905,7 @@ class XboxLinkApp(Gtk.Application):
                     if self.screen_off:
                         self._set_screen_off(False)
 
-                if self.force_pair and self.state in ("idle", "reconnecting"):
+                if self.force_pair and self.state in ("idle", "reconnecting", "choose_host"):
                     self.force_pair = False
                     self.ctrl.send({"cmd": "pair"})
                 elif self.state == "pairing":
@@ -1365,7 +1369,7 @@ class XboxLinkApp(Gtk.Application):
                 cr.stroke()
 
             draw_gamepad_icon(cr, cx, icon_y, 1.05, accent, alpha=1.0, glow=True)
-            draw_text_centered(cr, "Xbox Wireless Controller", cx, ry + 236, 24, "bold", (0.96, 0.99, 1.0, 0.96))
+            draw_text_centered(cr, "Steam Deck Controller", cx, ry + 236, 24, "bold", (0.96, 0.99, 1.0, 0.96))
             draw_text_centered(cr, self.tr["bt_win"], cx, ry + 268, 14.5, "normal", (0.76, 0.85, 0.92, 0.60))
 
             self._draw_pill_button(
@@ -1408,6 +1412,24 @@ class XboxLinkApp(Gtk.Application):
             )
             self._draw_pill_button(
                 cr, "exit", cx + 14, ry + 320, 194, 52, self.tr["exit"], "close", accent, primary=False
+            )
+
+        elif self.state == "choose_host":
+            draw_text_centered(cr, self.tr["choose_host"], cx, ry + 54, 22, "bold", (0.95, 0.98, 1.0, 0.96))
+            bw, bh = 396, 48
+            bx0 = cx - bw / 2
+            visible_hosts = self.hosts[:4]
+            for idx, h in enumerate(visible_hosts):
+                addr = h.get("address", "")
+                label = (h.get("name") or addr or "PC")[:34]
+                self._draw_pill_button(
+                    cr, f"host:{addr}", bx0, ry + 86 + idx * 58, bw, bh, label, "bt", accent, primary=(idx == 0)
+                )
+            self._draw_pill_button(
+                cr, "pair", cx - 208, ry + 332, 194, 48, self.tr["pair"], "bt", (0.06, 0.91, 0.55), primary=False
+            )
+            self._draw_pill_button(
+                cr, "exit", cx + 14, ry + 332, 194, 48, self.tr["exit"], "power", (1.0, 0.42, 0.46), primary=False
             )
 
         else:  # reconnecting / idle

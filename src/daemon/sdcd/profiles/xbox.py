@@ -271,12 +271,12 @@ class XboxEncoder(Encoder):
 
 class Xbox(Profile):
     id = "xbox_elite"
-    label = "Xbox Wireless (Windows + Trackpads)"
+    label = "Steam Deck Controller"
     vendor_id = 0x045E
     product_id = 0x02FD
     version = 0x0903
-    bt_name = "Xbox Wireless Controller"
-    service_name = "Xbox Wireless Controller"
+    bt_name = "Steam Deck Controller"
+    service_name = "Steam Deck Controller"
     provider = "Microsoft"
     descriptor = DESCRIPTOR
     # Xbox has no IMU: send immediately on any button/stick/trigger change (urgent, <1ms),

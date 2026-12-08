@@ -193,13 +193,16 @@ class BacklightManager:
 class XboxLinkManager:
     def __init__(self):
         self.lock = threading.Lock()
+        self.lifecycle_lock = threading.Lock()
         self.cfg = self._load_cfg()
         self.backlight = BacklightManager()
         self.proc: subprocess.Popen | None = None
         self.inhibit_proc: subprocess.Popen | None = None
         self.enabled = False
-        self.state = "off"       # off | starting | pairing | reconnecting | connected | idle | error
+        self.state = "off"       # off | starting | choose_host | pairing | reconnecting | connected | idle | error
         self.host = ""
+        self.target = ""
+        self.modal_open = False
         self.hosts: list[dict] = self._load_hosts()
         self.screen_off = False
         self.error = ""
@@ -227,7 +230,8 @@ class XboxLinkManager:
     def _load_hosts(self) -> list[dict]:
         try:
             with open(os.path.join(CONFIG_DIR, "hosts.json")) as f:
-                return json.load(f)
+                items = json.load(f)
+            return [h for h in items if isinstance(h, dict) and h.get("profile", "xbox_elite") == "xbox_elite"]
         except (OSError, ValueError):
             return []
 
@@ -242,10 +246,14 @@ class XboxLinkManager:
     def snapshot(self) -> dict:
         pct, chg = read_battery()
         with self.lock:
+            if not self.enabled:
+                self.hosts = self._load_hosts()
             return {
                 "enabled": self.enabled,
                 "state": self.state,
                 "host": self.host,
+                "target": self.target,
+                "modal_open": self.modal_open,
                 "hosts": self.hosts,
                 "screen_off": self.screen_off,
                 "error": self.error,
@@ -260,6 +268,18 @@ class XboxLinkManager:
                 "game_accent": self.game_accent,
                 "lang": detect_steam_lang(),
             }
+
+    def open_modal(self):
+        with self.lock:
+            if not self.enabled:
+                self.hosts = self._load_hosts()
+            self.modal_open = True
+        self._notify()
+
+    def close_modal(self):
+        with self.lock:
+            self.modal_open = False
+        self._notify()
 
     def _cancel_dim_timer(self):
         if self.dim_timer is not None:
@@ -300,70 +320,91 @@ class XboxLinkManager:
                     pass
             self.inhibit_proc = None
 
-    def start(self, pair: bool = False):
-        with self.lock:
-            if self.enabled and self.proc and self.proc.poll() is None:
-                if pair:
-                    self._send_locked({"cmd": "pair"})
-                return
-            self.enabled = True
-            self.state = "starting"
-            self.error = ""
-            self.screen_off = False
-        self._notify()
-        self._start_inhibit()
-        cmd = list(DAEMON_CMD) + ["--profile", "xbox_elite"]
-        if not self.cfg.get("auto_screen_off", True):
-            cmd.append("--no-screen-off")
-        log("Starting sdcd Xbox controller daemon (from Gaming Mode switch)")
-        proc = subprocess.Popen(
-            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, bufsize=1,
-        )
-        with self.lock:
-            self.proc = proc
-        spawn_wpctl_guard()
-        threading.Thread(target=self._read_stdout, args=(proc, pair), daemon=True).start()
-        threading.Thread(target=self._read_stderr, args=(proc,), daemon=True).start()
+    def start(self, pair: bool = False, target_address: str | None = None):
+        with self.lifecycle_lock:
+            with self.lock:
+                if self.enabled and self.proc and self.proc.poll() is None:
+                    if pair:
+                        self.target = ""
+                        self._send_locked({"cmd": "pair"})
+                    elif target_address:
+                        self.target = target_address
+                        self.modal_open = False
+                        self._send_locked({"cmd": "connect", "address": target_address})
+                    self._notify()
+                    return
+                self.enabled = True
+                self.state = "starting"
+                self.target = target_address or ""
+                if target_address:
+                    self.modal_open = False
+                self.error = ""
+                self.screen_off = False
+            self._notify()
+            self._start_inhibit()
+            cmd = list(DAEMON_CMD) + ["--profile", "xbox_elite"]
+            if not self.cfg.get("auto_screen_off", True):
+                cmd.append("--no-screen-off")
+            log(f"Starting sdcd Steam Deck Controller daemon (pair={pair}, target={target_address or 'auto'})")
+            proc = subprocess.Popen(
+                cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, bufsize=1,
+            )
+            with self.lock:
+                self.proc = proc
+            spawn_wpctl_guard()
+            threading.Thread(
+                target=self._read_stdout, args=(proc, pair, target_address), daemon=True
+            ).start()
+            threading.Thread(target=self._read_stderr, args=(proc,), daemon=True).start()
+
+    def connect_host(self, address: str):
+        addr = (address or "").strip()
+        if not addr:
+            return
+        self.start(pair=False, target_address=addr)
 
     def stop(self):
-        with self.lock:
-            self._cancel_dim_timer()
-            proc = self.proc
-            self.proc = None
-            self.enabled = False
-            self.state = "off"
-            self.host = ""
-            self.screen_off = False
-            self.error = ""
-        self.backlight.restore()
-        self._notify()
-        if proc and proc.poll() is None:
-            try:
-                if proc.stdin:
-                    proc.stdin.write(json.dumps({"cmd": "stop"}) + "\n")
-                    proc.stdin.flush()
-            except OSError:
-                pass
-            try:
-                proc.wait(timeout=8)
-            except subprocess.TimeoutExpired:
-                proc.terminate()
+        with self.lifecycle_lock:
+            with self.lock:
+                self._cancel_dim_timer()
+                proc = self.proc
+                self.proc = None
+                self.enabled = False
+                self.state = "off"
+                self.host = ""
+                self.target = ""
+                self.modal_open = False
+                self.screen_off = False
+                self.error = ""
+            self.backlight.restore()
+            self._notify()
+            if proc and proc.poll() is None:
                 try:
-                    proc.wait(timeout=4)
+                    if proc.stdin:
+                        proc.stdin.write(json.dumps({"cmd": "stop"}) + "\n")
+                        proc.stdin.flush()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=8)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
-        try:
-            subprocess.run(list(DAEMON_CMD) + ["--restore"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-            spawn_wpctl_guard()
-        except Exception:
-            pass
-        self._stop_inhibit()
-        with self.lock:
-            self.hosts = self._load_hosts()
-        self._notify()
-        log("Stopped sdcd and restored Steam Deck to normal.")
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=4)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+            try:
+                subprocess.run(list(DAEMON_CMD) + ["--restore"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                spawn_wpctl_guard()
+            except Exception:
+                pass
+            self._stop_inhibit()
+            with self.lock:
+                self.hosts = self._load_hosts()
+            self._notify()
+            log("Stopped sdcd and restored Steam Deck to normal.")
 
     def _send_locked(self, msg: dict):
         proc = self.proc
@@ -451,9 +492,9 @@ class XboxLinkManager:
         self._notify()
         log(f"Game cover updated: '{title}' accent={accent} ({len(raw)}B)")
 
-    def _read_stdout(self, proc: subprocess.Popen, pair_on_ready: bool):
+    def _read_stdout(self, proc: subprocess.Popen, pair_on_ready: bool, target_on_ready: str | None = None):
         assert proc.stdout is not None
-        pair_sent = False
+        action_sent = False
         for line in proc.stdout:
             line = line.strip()
             if not line:
@@ -470,19 +511,30 @@ class XboxLinkManager:
                     prev = self.state
                     self.state = ev.get("state", "idle")
                     self.host = ev.get("host", "")
+                    self.target = ev.get("target") or ""
                     self.hosts = ev.get("hosts", self.hosts)
                     self.error = ""
-                    if pair_on_ready and not pair_sent and self.state in ("idle", "reconnecting"):
+                    if pair_on_ready and not action_sent and self.state in ("idle", "reconnecting", "choose_host"):
                         self._send_locked({"cmd": "pair"})
-                        pair_sent = True
-                    elif self.state == "pairing":
-                        pair_sent = True
+                        action_sent = True
+                    elif target_on_ready and not action_sent and self.state in ("idle", "reconnecting", "choose_host", "pairing"):
+                        self.target = target_on_ready
+                        self._send_locked({"cmd": "connect", "address": target_on_ready})
+                        action_sent = True
+                    elif self.state == "pairing" and pair_on_ready:
+                        action_sent = True
+
+                    # Auto-open native device picker when >1 paired hosts exist and user hasn't picked one
+                    if self.state == "choose_host" and prev != "choose_host" and not target_on_ready and not pair_on_ready:
+                        self.modal_open = True
+                    elif self.state == "connected":
+                        self.modal_open = False
 
                     if self.state == "connected":
                         want_off = bool(ev.get("screen_off", False))
                         if want_off and not self.screen_off:
                             if prev != "connected":
-                                # Short 1.5s grace delay so user sees "Conectado" then smoothly dims!
+                                # Short 1.5s grace delay so user sees "Connected" then smoothly dims!
                                 self._cancel_dim_timer()
                                 def _do_dim():
                                     with self.lock:
@@ -677,9 +729,9 @@ I18N_JS = (
 
 QUICKACCESS_JS = r"""
 (() => {
-  if (window.__XBOX_LINK_QA_V7__) return "already";
+  if (window.__XBOX_LINK_QA_V8__) return "already";
   if (window.__xlQaCleanup) { try { window.__xlQaCleanup(); } catch (e) {} }
-  window.__XBOX_LINK_QA_V7__ = true;
+  window.__XBOX_LINK_QA_V8__ = true;
   const API = "http://127.0.0.1:17892";
 """ + I18N_JS + r"""
   for (const sid of ["xbox-link-qa-style", "xbox-link-qa-style-v2", "xbox-link-qa-style-v3", "xbox-link-qa-style-v4"]) {
@@ -844,14 +896,18 @@ QUICKACCESS_JS = r"""
     return null;
   }
 
-  function bindActivate(el, fn) {
-    let lastTs = 0;
-    const fire = () => {
+  function makeFire(el, fn) {
+    return () => {
       const now = Date.now();
-      if (now - lastTs < 180) return;
-      lastTs = now;
+      if (el.__xlLastAct && now - el.__xlLastAct < 220) return;
+      el.__xlLastAct = now;
       fn();
     };
+  }
+
+  function bindActivate(el, fn) {
+    const fire = makeFire(el, fn);
+    el.__xlFire = fire;
     el.addEventListener("vgp_onok", (e) => {
       e.stopPropagation();
       e.preventDefault();
@@ -865,7 +921,11 @@ QUICKACCESS_JS = r"""
 
   function regNav(tree, parent, el, opts) {
     const node = tree.CreateNode(parent, parent ? parent.m_FocusRing : null);
-    node.SetProperties(opts || {});
+    const props = Object.assign({}, opts || {});
+    if (el.__xlFire && !props.onOKButton) {
+      props.onOKButton = () => { el.__xlFire(); return true; };
+    }
+    node.SetProperties(props);
     if (opts && opts.focusable) {
       el.tabIndex = 0;
       el.classList.add("Focusable");
@@ -890,6 +950,19 @@ QUICKACCESS_JS = r"""
     };
   }
 
+  function closeQuickAccessMenu() {
+    try {
+      const op = window.opener;
+      if (op && op.SteamUIStore && typeof op.SteamUIStore.CloseSideMenus === "function") {
+        op.SteamUIStore.CloseSideMenus();
+        return;
+      }
+      if (op && op.MainWindowInstance && op.MainWindowInstance.Navigator && op.MainWindowInstance.Navigator.CloseSideMenus) {
+        op.MainWindowInstance.Navigator.CloseSideMenus();
+      }
+    } catch (e) {}
+  }
+
   const sec = document.createElement("div");
   sec.id = "xl-qa-sec-v4";
   sec.className = "Panel";
@@ -912,6 +985,7 @@ QUICKACCESS_JS = r"""
       </div>
       <div class="xl-sw" id="xl-qa-main-sw"><div class="xl-sw-thumb"></div></div>
     </div>
+    <div id="xl-qa-hosts-v8" style="display:flex;flex-direction:column;"></div>
     <div class="xl-qa-row-v4 Focusable" id="xl-qa-cover-v4" tabindex="0">
       <div class="xl-qa-label-wrap">
         <div class="xl-qa-ico">
@@ -962,6 +1036,7 @@ QUICKACCESS_JS = r"""
 
   let curState = {};
   const mainRow = sec.querySelector("#xl-qa-main-v4");
+  const hostsBox = sec.querySelector("#xl-qa-hosts-v8");
   const coverRow = sec.querySelector("#xl-qa-cover-v4");
   const aodRow = sec.querySelector("#xl-qa-aod-v4");
   const pairRow = sec.querySelector("#xl-qa-pair-v4");
@@ -969,10 +1044,15 @@ QUICKACCESS_JS = r"""
   bindActivate(mainRow, () => post(curState.enabled ? "/stop" : "/start"));
   bindActivate(coverRow, () => post("/option", { key: "aod_game_cover", value: !curState.aod_game_cover }));
   bindActivate(aodRow, () => post("/option", { key: "aod_battery", value: !curState.aod_battery }));
-  bindActivate(pairRow, () => post("/pair"));
+  bindActivate(pairRow, () => {
+    closeQuickAccessMenu();
+    post("/modal/open");
+  });
 
   let mountedParentNode = null;
   let mountedQaLang = null;
+  let mountedHostSig = "";
+  let hostRows = [];
   let navCleanups = [];
 
   function unmountNav() {
@@ -982,6 +1062,40 @@ QUICKACCESS_JS = r"""
     }
     mountedParentNode = null;
     mountedQaLang = null;
+    mountedHostSig = "";
+  }
+
+  function qaHostList(st) {
+    const hs = Array.isArray(st && st.hosts) ? st.hosts : [];
+    return hs.length > 1 ? hs : [];
+  }
+
+  function rebuildQaHostRows(hosts, s) {
+    hostsBox.innerHTML = "";
+    hostRows = [];
+    for (const h of hosts) {
+      const row = document.createElement("div");
+      row.className = "xl-qa-row-v4 Focusable";
+      row.tabIndex = 0;
+      row.dataset.addr = h.address || "";
+      row.innerHTML = `
+        <div class="xl-qa-label-wrap">
+          <div class="xl-qa-ico">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+              <path d="M8 21h8M12 17v4"></path>
+            </svg>
+          </div>
+          <div class="xl-qa-txt-col"><div class="xl-qa-lbl"></div></div>
+        </div>
+        <div class="xl-action-pill"></div>
+      `;
+      row.querySelector(".xl-qa-lbl").textContent = h.name || h.address || "PC";
+      row.querySelector(".xl-action-pill").textContent = s.connectBtn;
+      bindActivate(row, () => post("/connect", { address: h.address }));
+      hostsBox.appendChild(row);
+      hostRows.push(row);
+    }
   }
 
   function mountIntoQuickAccess() {
@@ -996,43 +1110,63 @@ QUICKACCESS_JS = r"""
     const tsNode = findNavNode(settingsTab);
     if (!tsNode || !tsNode.m_Tree) return;
     const curLang = getLang(curState);
-    if (mountedParentNode === tsNode && mountedQaLang === curLang) return;
+    const hosts = qaHostList(curState);
+    const hostSig = hosts.map(h => (h.address || "") + ":" + (h.name || "")).join("|");
+    if (mountedParentNode === tsNode && mountedQaLang === curLang && mountedHostSig === hostSig) return;
+
+    const s = getStrings(curState);
+    if (mountedHostSig !== hostSig || mountedQaLang !== curLang) {
+      rebuildQaHostRows(hosts, s);
+    }
 
     unmountNav();
     try {
-      const s = getStrings(curState);
       const tree = tsNode.m_Tree;
-      const r1 = regNav(tree, tsNode, mainRow, {
+      const regs = [];
+      regs.push(regNav(tree, tsNode, mainRow, {
         focusable: true, noFocusRing: true, navKey: "xl_qa_main",
         scrollIntoViewWhenChildFocused: true,
         actionDescriptionMap: { 1: s.actToggle },
-      });
-      const r2 = regNav(tree, tsNode, coverRow, {
+      }));
+      for (let i = 0; i < hostRows.length; i++) {
+        regs.push(regNav(tree, tsNode, hostRows[i], {
+          focusable: true, noFocusRing: true, navKey: "xl_qa_host_" + i,
+          scrollIntoViewWhenChildFocused: true,
+          actionDescriptionMap: { 1: s.actConnect },
+        }));
+      }
+      regs.push(regNav(tree, tsNode, coverRow, {
         focusable: true, noFocusRing: true, navKey: "xl_qa_cover",
         scrollIntoViewWhenChildFocused: true,
         actionDescriptionMap: { 1: s.actToggle },
-      });
-      const r3 = regNav(tree, tsNode, aodRow, {
+      }));
+      regs.push(regNav(tree, tsNode, aodRow, {
         focusable: true, noFocusRing: true, navKey: "xl_qa_aod",
         scrollIntoViewWhenChildFocused: true,
         actionDescriptionMap: { 1: s.actToggle },
-      });
-      const r4 = regNav(tree, tsNode, pairRow, {
+      }));
+      regs.push(regNav(tree, tsNode, pairRow, {
         focusable: true, noFocusRing: true, navKey: "xl_qa_pair",
         scrollIntoViewWhenChildFocused: true,
         actionDescriptionMap: { 1: s.actPair },
-      });
-      navCleanups = [r4.cleanup, r3.cleanup, r2.cleanup, r1.cleanup];
+      }));
+      navCleanups = regs.reverse().map(r => r.cleanup);
       mountedParentNode = tsNode;
       mountedQaLang = curLang;
+      mountedHostSig = hostSig;
       if (tsNode.EnsureChildrenSorted) tsNode.EnsureChildrenSorted(true);
     } catch (err) {
       unmountNav();
     }
   }
 
+  let prevModalOpen = false;
   window.__xlUpdateQA = function(st) {
     curState = st || {};
+    if (curState.modal_open && !prevModalOpen) {
+      closeQuickAccessMenu();
+    }
+    prevModalOpen = !!curState.modal_open;
     mountIntoQuickAccess();
     const s = getStrings(curState);
     const on = !!st.enabled;
@@ -1049,12 +1183,22 @@ QUICKACCESS_JS = r"""
     sec.querySelector("#xl-qa-cover-sw").classList.toggle("on", !!st.aod_game_cover);
     sec.querySelector("#xl-qa-aod-sw").classList.toggle("on", !!st.aod_battery);
 
+    for (const row of hostRows) {
+      const addr = (row.dataset.addr || "").toUpperCase();
+      const tgt = (st.target || "").toUpperCase();
+      const pill = row.querySelector(".xl-action-pill");
+      if (on && st.state === "connected" && addr && addr === tgt) pill.textContent = s.connected;
+      else if (on && (st.state === "reconnecting" || st.state === "starting") && addr && addr === tgt) pill.textContent = s.connecting;
+      else pill.textContent = s.connectBtn;
+    }
+
     const sub = sec.querySelector("#xl-qa-main-sub");
     if (!on) {
       sub.textContent = "";
       sub.classList.remove("show");
     } else {
       if (st.state === "connected") sub.textContent = s.connected + " · " + (st.host || "Windows");
+      else if (st.state === "choose_host") sub.textContent = s.chooseHost;
       else if (st.state === "pairing") sub.textContent = s.pairing;
       else if (st.state === "reconnecting") sub.textContent = s.connecting;
       else if (st.state === "error") sub.textContent = st.error || s.error;
@@ -1078,19 +1222,19 @@ QUICKACCESS_JS = r"""
     unmountNav();
     sec.remove();
     style.remove();
-    delete window.__XBOX_LINK_QA_V7__;
+    delete window.__XBOX_LINK_QA_V8__;
   };
   mountIntoQuickAccess();
   fetch(API + "/state").then(r => r.json()).then(st => window.__xlUpdateQA(st)).catch(() => {});
-  return "installed_qa_v7";
+  return "installed_qa_v8";
 })()
 """
 
 BIGPICTURE_JS = r"""
 (() => {
-  if (window.__XBOX_LINK_BP_V9__) return "already";
+  if (window.__XBOX_LINK_BP_V10__) return "already";
   if (window.__xlBpCleanup) { try { window.__xlBpCleanup(); } catch (e) {} }
-  window.__XBOX_LINK_BP_V9__ = true;
+  window.__XBOX_LINK_BP_V10__ = true;
   const API = "http://127.0.0.1:17892";
 """ + I18N_JS + r"""
   for (const sid of ["xbox-link-bp-style", "xbox-link-bp-style-v2", "xbox-link-bp-style-v3", "xbox-link-bp-style-v4"]) {
@@ -1382,6 +1526,147 @@ BIGPICTURE_JS = r"""
       background: #0e141b;
       color: #ffffff;
     }
+
+    /* Native SteamOS Connect / Pair Modal */
+    #xl-modal-v10 {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483645;
+      background: rgba(6, 9, 14, 0.76);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      font-family: "Motiva Sans", system-ui, sans-serif;
+      user-select: none;
+    }
+    #xl-modal-v10.visible { display: flex; }
+    #xl-modal-box-v10 {
+      width: 540px;
+      max-width: 90vw;
+      max-height: 82vh;
+      overflow-y: auto;
+      background: #1b2029;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 6px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+      padding: 24px 0 16px 0;
+      color: #e6eaef;
+      box-sizing: border-box;
+    }
+    #xl-modal-hdr-v10 {
+      padding: 0 24px 14px 24px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    #xl-modal-title-v10 {
+      font-size: 22px;
+      font-weight: 700;
+      color: #ffffff;
+      line-height: 1.2;
+    }
+    #xl-modal-sub-v10 {
+      font-size: 13.5px;
+      color: rgba(220, 226, 234, 0.68);
+      margin-top: 4px;
+    }
+    .xl-modal-sec-lbl {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.7px;
+      text-transform: uppercase;
+      color: rgba(220, 226, 234, 0.55);
+      padding: 14px 24px 6px 24px;
+    }
+    .xl-modal-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 13px 24px;
+      color: rgb(225, 228, 232);
+      cursor: pointer;
+      outline: none;
+      transition: background 0.08s ease, color 0.08s ease;
+    }
+    .xl-modal-row.xl-focused, .xl-modal-row.gpfocus {
+      background: #ffffff;
+      color: #0e141b;
+    }
+    .xl-modal-row-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      flex: 1;
+    }
+    .xl-modal-row-ico {
+      width: 22px;
+      height: 22px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: inherit;
+    }
+    .xl-modal-row-lbl {
+      font-size: 16px;
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .xl-modal-pill {
+      padding: 5px 14px;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.12);
+      color: #e6eaef;
+      font-size: 13.5px;
+      font-weight: 500;
+      flex-shrink: 0;
+    }
+    .xl-modal-pill.active {
+      background: rgba(26, 159, 255, 0.24);
+      color: #66c2ff;
+    }
+    .xl-modal-pill.ok {
+      background: rgba(16, 232, 138, 0.20);
+      color: #4af0a8;
+    }
+    .xl-modal-row.xl-focused .xl-modal-pill, .xl-modal-row.gpfocus .xl-modal-pill {
+      background: #0e141b;
+      color: #ffffff;
+    }
+    #xl-modal-pair-banner-v10 {
+      margin: 10px 24px 6px 24px;
+      padding: 12px 14px;
+      border-radius: 4px;
+      background: rgba(26, 159, 255, 0.14);
+      border: 1px solid rgba(26, 159, 255, 0.34);
+      color: #cfeaff;
+      font-size: 13.5px;
+      display: none;
+      align-items: center;
+      gap: 10px;
+    }
+    #xl-modal-pair-banner-v10.visible { display: flex; }
+    .xl-pulse-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #1a9fff;
+      box-shadow: 0 0 10px #1a9fff;
+      flex-shrink: 0;
+      animation: xlPulse 1.2s ease-in-out infinite;
+    }
+    @keyframes xlPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(0.78); }
+    }
+    #xl-modal-foot-v10 {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
   `;
   document.head.appendChild(style);
 
@@ -1407,14 +1692,18 @@ BIGPICTURE_JS = r"""
     return null;
   }
 
-  function bindActivate(el, fn) {
-    let lastTs = 0;
-    const fire = () => {
+  function makeFire(el, fn) {
+    return () => {
       const now = Date.now();
-      if (now - lastTs < 180) return;
-      lastTs = now;
+      if (el.__xlLastAct && now - el.__xlLastAct < 220) return;
+      el.__xlLastAct = now;
       fn();
     };
+  }
+
+  function bindActivate(el, fn) {
+    const fire = makeFire(el, fn);
+    el.__xlFire = fire;
     el.addEventListener("vgp_onok", (e) => {
       e.stopPropagation();
       e.preventDefault();
@@ -1428,7 +1717,11 @@ BIGPICTURE_JS = r"""
 
   function regNav(tree, parent, el, opts) {
     const node = tree.CreateNode(parent, parent ? parent.m_FocusRing : null);
-    node.SetProperties(opts || {});
+    const props = Object.assign({}, opts || {});
+    if (el.__xlFire && !props.onOKButton) {
+      props.onOKButton = () => { el.__xlFire(); return true; };
+    }
+    node.SetProperties(props);
     if (opts && opts.focusable) {
       el.tabIndex = 0;
       el.classList.add("Focusable");
@@ -1504,6 +1797,254 @@ BIGPICTURE_JS = r"""
   `;
   overlay.addEventListener("pointerdown", () => post("/wake"));
   document.body.appendChild(overlay);
+
+  // Native SteamOS Connect / Pair Modal
+  const modalBackdrop = document.createElement("div");
+  modalBackdrop.id = "xl-modal-v10";
+  modalBackdrop.innerHTML = `
+    <div id="xl-modal-box-v10" class="Panel">
+      <div id="xl-modal-hdr-v10">
+        <div id="xl-modal-title-v10">Deck controller</div>
+        <div id="xl-modal-sub-v10">Connect or pair a device</div>
+      </div>
+      <div id="xl-modal-hosts-wrap-v10">
+        <div class="xl-modal-sec-lbl" id="xl-modal-paired-lbl">Paired devices</div>
+        <div id="xl-modal-hosts-list-v10"></div>
+      </div>
+      <div class="xl-modal-sec-lbl" id="xl-modal-new-lbl">Pair new device</div>
+      <div class="xl-modal-row Focusable" id="xl-modal-pair-row-v10" tabindex="0">
+        <div class="xl-modal-row-left">
+          <div class="xl-modal-row-ico">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6.5 7.5l11 9-5.5 4.5V3l5.5 4.5-11 9"></path>
+            </svg>
+          </div>
+          <div class="xl-modal-row-lbl" id="xl-modal-pair-lbl">Pair new device</div>
+        </div>
+        <div class="xl-modal-pill" id="xl-modal-pair-pill">Pair</div>
+      </div>
+      <div id="xl-modal-pair-banner-v10">
+        <span class="xl-pulse-dot"></span>
+        <span id="xl-modal-pair-banner-txt"></span>
+      </div>
+      <div id="xl-modal-foot-v10">
+        <div class="xl-modal-row Focusable" id="xl-modal-close-row-v10" tabindex="0">
+          <div class="xl-modal-row-left">
+            <div class="xl-modal-row-ico">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18 6L6 18M6 6l12 12"></path>
+              </svg>
+            </div>
+            <div class="xl-modal-row-lbl" id="xl-modal-close-lbl">Close</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  modalBackdrop.addEventListener("click", (e) => {
+    if (e.target === modalBackdrop) post("/modal/close");
+  });
+  modalBackdrop.addEventListener("vgp_oncancel", (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    post("/modal/close");
+  });
+  document.body.appendChild(modalBackdrop);
+
+  const modalBox = modalBackdrop.querySelector("#xl-modal-box-v10");
+  const modalHostsWrap = modalBackdrop.querySelector("#xl-modal-hosts-wrap-v10");
+  const modalHostsList = modalBackdrop.querySelector("#xl-modal-hosts-list-v10");
+  const modalPairRow = modalBackdrop.querySelector("#xl-modal-pair-row-v10");
+  const modalCloseRow = modalBackdrop.querySelector("#xl-modal-close-row-v10");
+  const modalPairBanner = modalBackdrop.querySelector("#xl-modal-pair-banner-v10");
+  const modalPairBannerTxt = modalBackdrop.querySelector("#xl-modal-pair-banner-txt");
+
+  bindActivate(modalPairRow, () => post("/pair"));
+  bindActivate(modalCloseRow, () => post("/modal/close"));
+
+  let modalNavCleanups = [];
+  let modalOpenNow = false;
+  let modalHostSig = "";
+  let modalLang = "";
+  let modalHostRows = [];
+  let modalPrevFocus = null;
+
+  function findActiveNavTree() {
+    if (btMountedParentNode && btMountedParentNode.m_Tree) return btMountedParentNode.m_Tree;
+    try {
+      const op = window.opener;
+      const fnc = (op && op.FocusNavController) || window.FocusNavController;
+      const ctx = fnc && fnc.m_ActiveContext;
+      const trees = ctx && ctx.m_rgGamepadNavigationTrees;
+      if (trees && trees.length) {
+        for (let i = trees.length - 1; i >= 0; i--) {
+          if (trees[i] && trees[i].Root) return trees[i];
+        }
+      }
+    } catch (e) {}
+    const anyFoc = document.querySelector(".Focusable");
+    const n = findNavNode(anyFoc);
+    return n && n.m_Tree ? n.m_Tree : null;
+  }
+
+  function unmountModalNav(restoreFocus) {
+    while (modalNavCleanups.length) {
+      const fn = modalNavCleanups.pop();
+      try { fn(); } catch (e) {}
+    }
+    if (restoreFocus && modalPrevFocus) {
+      try {
+        if (modalPrevFocus.m_element && modalPrevFocus.m_element.isConnected && modalPrevFocus.TakeFocus) {
+          modalPrevFocus.TakeFocus(0);
+        }
+      } catch (e) {}
+      modalPrevFocus = null;
+    }
+  }
+
+  function syncModal(st, s) {
+    const wantOpen = !!st.modal_open && !(st.enabled && st.screen_off);
+    const hosts = Array.isArray(st.hosts) ? st.hosts : [];
+    const curLang = getLang(st);
+    const hostSig = hosts.map(h => (h.address || "") + ":" + (h.name || "")).join("|");
+
+    modalBox.dir = s.rtl ? "rtl" : "ltr";
+    modalBackdrop.querySelector("#xl-modal-title-v10").textContent = s.section;
+    modalBackdrop.querySelector("#xl-modal-sub-v10").textContent = st.state === "choose_host" ? s.chooseHost : s.modalSub;
+    modalBackdrop.querySelector("#xl-modal-paired-lbl").textContent = s.pairedDevices;
+    modalBackdrop.querySelector("#xl-modal-new-lbl").textContent = s.pair;
+    modalBackdrop.querySelector("#xl-modal-pair-lbl").textContent = s.pair;
+    modalBackdrop.querySelector("#xl-modal-close-lbl").textContent = s.closeBtn;
+
+    const pairPill = modalBackdrop.querySelector("#xl-modal-pair-pill");
+    if (st.enabled && st.state === "pairing") {
+      pairPill.textContent = s.pairing;
+      pairPill.className = "xl-modal-pill active";
+      modalPairBannerTxt.textContent = s.readyPair;
+      modalPairBanner.classList.add("visible");
+    } else {
+      pairPill.textContent = s.pairBtn;
+      pairPill.className = "xl-modal-pill";
+      modalPairBanner.classList.remove("visible");
+    }
+
+    if (!wantOpen) {
+      if (modalOpenNow) {
+        modalBackdrop.classList.remove("visible");
+        unmountModalNav(true);
+        modalOpenNow = false;
+      }
+      return;
+    }
+
+    const needRebuild = !modalOpenNow || modalHostSig !== hostSig || modalLang !== curLang;
+    modalBackdrop.classList.add("visible");
+
+    if (needRebuild) {
+      const wasOpen = modalOpenNow;
+      const tree = findActiveNavTree();
+      if (!wasOpen && tree) {
+        modalPrevFocus = tree.m_lastFocusNode || null;
+      }
+      unmountModalNav(false);
+
+      modalHostsList.innerHTML = "";
+      modalHostRows = [];
+      modalHostsWrap.style.display = hosts.length ? "block" : "none";
+      for (const h of hosts) {
+        const row = document.createElement("div");
+        row.className = "xl-modal-row Focusable";
+        row.tabIndex = 0;
+        row.dataset.addr = h.address || "";
+        row.innerHTML = `
+          <div class="xl-modal-row-left">
+            <div class="xl-modal-row-ico">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+                <path d="M8 21h8M12 17v4"></path>
+              </svg>
+            </div>
+            <div class="xl-modal-row-lbl"></div>
+          </div>
+          <div class="xl-modal-pill"></div>
+        `;
+        row.querySelector(".xl-modal-row-lbl").textContent = h.name || h.address || "PC";
+        row.querySelector(".xl-modal-pill").textContent = s.connectBtn;
+        bindActivate(row, () => post("/connect", { address: h.address }));
+        modalHostsList.appendChild(row);
+        modalHostRows.push(row);
+      }
+
+      if (tree && tree.Root) {
+        try {
+          const onCancel = () => { post("/modal/close"); return true; };
+          const scope = regNav(tree, tree.Root, modalBox, {
+            focusable: false,
+            noFocusRing: true,
+            navKey: "xl_modal_scope",
+            onCancelButton: onCancel,
+          });
+          const regs = [scope];
+          let firstNode = null;
+          for (let i = 0; i < modalHostRows.length; i++) {
+            const r = regNav(tree, scope.node, modalHostRows[i], {
+              focusable: true, noFocusRing: true, navKey: "xl_modal_host_" + i,
+              actionDescriptionMap: { 1: s.actConnect, 2: s.closeBtn },
+              onCancelButton: onCancel,
+            });
+            if (!firstNode) firstNode = r.node;
+            regs.push(r);
+          }
+          const rPair = regNav(tree, scope.node, modalPairRow, {
+            focusable: true, noFocusRing: true, navKey: "xl_modal_pair",
+            actionDescriptionMap: { 1: s.actPair, 2: s.closeBtn },
+            onCancelButton: onCancel,
+          });
+          if (!firstNode) firstNode = rPair.node;
+          regs.push(rPair);
+          const rClose = regNav(tree, scope.node, modalCloseRow, {
+            focusable: true, noFocusRing: true, navKey: "xl_modal_close",
+            actionDescriptionMap: { 1: s.closeBtn, 2: s.closeBtn },
+            onCancelButton: onCancel,
+          });
+          regs.push(rClose);
+          modalNavCleanups = regs.reverse().map(r => r.cleanup);
+          if (scope.node.EnsureChildrenSorted) scope.node.EnsureChildrenSorted(true);
+          if (firstNode && firstNode.TakeFocus) firstNode.TakeFocus(0);
+        } catch (err) {
+          unmountModalNav(false);
+        }
+      }
+      modalOpenNow = true;
+      modalHostSig = hostSig;
+      modalLang = curLang;
+    }
+
+    const tgt = (st.target || "").toUpperCase();
+    for (const row of modalHostRows) {
+      const addr = (row.dataset.addr || "").toUpperCase();
+      const pill = row.querySelector(".xl-modal-pill");
+      if (st.enabled && st.state === "connected" && addr && addr === tgt) {
+        pill.textContent = s.connected;
+        pill.className = "xl-modal-pill ok";
+      } else if (st.enabled && (st.state === "reconnecting" || st.state === "starting") && addr && addr === tgt) {
+        pill.textContent = s.connecting;
+        pill.className = "xl-modal-pill active";
+      } else {
+        pill.textContent = s.connectBtn;
+        pill.className = "xl-modal-pill";
+      }
+    }
+  }
+
+  function onModalKeyDown(e) {
+    if (modalOpenNow && e.key === "Escape") {
+      e.stopPropagation();
+      e.preventDefault();
+      post("/modal/close");
+    }
+  }
+  window.addEventListener("keydown", onModalKeyDown, true);
 
   // Native Settings -> Bluetooth Section (pure SteamOS rows, zero outer card)
   const btSec = document.createElement("div");
@@ -1587,7 +2128,7 @@ BIGPICTURE_JS = r"""
   bindActivate(btMainRow, () => post(curState.enabled ? "/stop" : "/start"));
   bindActivate(btCoverRow, () => post("/option", { key: "aod_game_cover", value: !curState.aod_game_cover }));
   bindActivate(btAodRow, () => post("/option", { key: "aod_battery", value: !curState.aod_battery }));
-  bindActivate(btPairRow, () => post("/pair"));
+  bindActivate(btPairRow, () => post("/modal/open"));
 
   let btMountedParentNode = null;
   let btMountedLang = null;
@@ -1730,10 +2271,12 @@ BIGPICTURE_JS = r"""
     const mainDesc = btSec.querySelector("#xl-bt-main-desc");
     if (!on) mainDesc.textContent = s.mainDesc;
     else if (st.state === "connected") mainDesc.textContent = s.connected + " · " + (st.host || "Windows");
+    else if (st.state === "choose_host") mainDesc.textContent = s.chooseHost;
     else if (st.state === "pairing") mainDesc.textContent = s.readyPair;
     else if (st.state === "error") mainDesc.textContent = st.error || s.error;
     else mainDesc.textContent = s.connecting;
     tryMountBluetoothSettings();
+    syncModal(st, s);
 
     // 2. Update Fullscreen Dimmed AOD Overlay
     overlay.classList.toggle("visible", dimmed);
@@ -1818,14 +2361,17 @@ BIGPICTURE_JS = r"""
   mo.observe(document.body, { childList: true, subtree: true });
   window.__xlBpCleanup = () => {
     mo.disconnect();
+    window.removeEventListener("keydown", onModalKeyDown, true);
+    unmountModalNav(false);
     unmountBtNav();
+    modalBackdrop.remove();
     overlay.remove();
     btSec.remove();
     style.remove();
-    delete window.__XBOX_LINK_BP_V9__;
+    delete window.__XBOX_LINK_BP_V10__;
   };
   fetch(API + "/state").then(r => r.json()).then(st => window.__xlUpdateBP(st)).catch(() => {});
-  return "installed_bp_v9";
+  return "installed_bp_v10";
 })()
 """
 
@@ -2013,6 +2559,23 @@ def start_http_server(mgr: XboxLinkManager) -> ThreadingHTTPServer:
             elif path == "/pair":
                 threading.Thread(target=mgr.start, kwargs={"pair": True}, daemon=True).start()
                 self._reply(200, b"pairing")
+            elif path == "/connect":
+                try:
+                    d = json.loads(raw.decode())
+                    addr = str(d.get("address", "")).strip()
+                    if not addr:
+                        self._reply(400)
+                        return
+                    threading.Thread(target=mgr.connect_host, args=(addr,), daemon=True).start()
+                    self._reply(200, b"connecting")
+                except Exception:
+                    self._reply(400)
+            elif path == "/modal/open":
+                mgr.open_modal()
+                self._reply(200, b"ok")
+            elif path == "/modal/close":
+                mgr.close_modal()
+                self._reply(200, b"ok")
             elif path == "/screen":
                 mgr.toggle_screen()
                 self._reply(200, b"ok")

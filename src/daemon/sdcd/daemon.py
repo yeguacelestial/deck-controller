@@ -33,7 +33,7 @@ from .profiles import DEFAULT_PROFILE, Battery, Encoder, get_profile, profile_li
 log = logging.getLogger("sdcd")
 
 PAIRING_SECONDS = 180
-RECONNECT_INTERVAL = 5.0
+RECONNECT_INTERVAL = 2.5
 QAM_TAP_MAX = 0.6  # seconds: tap ⋯ toggles the screen
 QAM_HOLD_STOP = 2.0  # seconds: hold ⋯ stops controller mode
 BATTERY = "/sys/class/power_supply/BAT1"
@@ -56,7 +56,8 @@ class Hosts:
             h.setdefault("profile", DEFAULT_PROFILE)  # hosts saved before profiles existed
 
     def get(self, address: str) -> dict | None:
-        return next((h for h in self.items if h["address"] == address), None)
+        addr = (address or "").upper()
+        return next((h for h in self.items if h["address"].upper() == addr), None)
 
     def remember(self, address: str, name: str, profile: str):
         self.items = ([{"address": address, "name": name, "profile": profile}]
@@ -122,12 +123,28 @@ class Daemon:
         self.screen_off = False
         self.battery = read_battery()
         self.tick_count = 0
-        # Reconnect automatically after link loss, but not after the host disconnected us.
-        self.auto_reconnect = True
-        # Host to reconnect to; defaults to the most recent one paired as this profile.
-        self.target: str | None = next(
-            (h["address"] for h in self.hosts.items if h["profile"] == self.profile.id), None)
+        # Reconnect automatically only when a single connectable host is paired
+        # (or after the user explicitly selects a host when >1 are paired).
+        self.auto_reconnect = False
+        self.target: str | None = None
         self.stats_since = time.monotonic()
+
+    def _connectable_hosts(self) -> list[dict]:
+        """Paired hosts compatible with the active profile and still paired in BlueZ."""
+        ph = [h for h in self.hosts.items if h.get("profile") == self.profile.id]
+        if self.adapter is not None:
+            return [h for h in ph if self.adapter.is_paired(h["address"])]
+        return ph
+
+    def _init_target(self):
+        """Auto-target only if exactly 1 connectable host is paired; never auto-connect if >1."""
+        hosts = self._connectable_hosts()
+        if len(hosts) == 1:
+            self.target = hosts[0]["address"]
+            self.auto_reconnect = True
+        else:
+            self.target = None
+            self.auto_reconnect = False
 
     # ---- IPC -------------------------------------------------------------
 
@@ -137,6 +154,7 @@ class Daemon:
             sys.stdout.flush()
 
     def emit_state(self):
+        connectable = self._connectable_hosts()
         if self.link:
             state = "connected"
         elif self.usb:
@@ -145,10 +163,13 @@ class Daemon:
             state = "pairing"
         elif self.auto_reconnect and self.target:
             state = "reconnecting"
+        elif len(connectable) > 1 and not self.target:
+            state = "choose_host"
         else:
             state = "idle"
         event = dict(type="state", state=state, host=self.link_name, target=self.target,
-                     hosts=self.hosts.items, screen_off=self.screen_off, options=self.options,
+                     hosts=connectable if not self.usb else self.hosts.items,
+                     screen_off=self.screen_off, options=self.options,
                      profiles=profile_list())
         if event != self.last_state:
             self.last_state = json.loads(json.dumps(event))  # deep copy
@@ -190,6 +211,8 @@ class Daemon:
             return
         self.target = host["address"]
         self.auto_reconnect = True
+        if self.adapter and self.adapter.pairing_open():
+            GLib.idle_add(self.adapter.close_pairing)
         link = self.link
         if link and link.address != self.target:
             link.close()  # switching hosts; the session ends and we reconnect to the new one
@@ -203,8 +226,7 @@ class Daemon:
             self.link.close()
         self.hosts.forget(address)
         if self.target == address:
-            self.target = next((h["address"] for h in self.hosts.items
-                                if h["profile"] == self.profile.id), None)
+            self._init_target()
         GLib.idle_add(lambda: self.adapter.remove_device(address) and False)
         self.emit_state()
 
@@ -223,8 +245,9 @@ class Daemon:
             else:
                 loops = (self._stdin_loop, self._listen_loop, self._reconnect_loop)
                 bluez.enter_gamepad_mode(self.profile)
-                self.adapter = bluez.Adapter(dbus.SystemBus(), self.profile)
-                if not self.target:
+                self.adapter = bluez.Adapter(dbus.SystemBus(), self.profile, on_paired=self._on_host_paired)
+                self._init_target()
+                if not self._connectable_hosts():
                     self.adapter.open_pairing(PAIRING_SECONDS)
             for target in loops:
                 threading.Thread(target=target, daemon=True, name=target.__name__).start()
@@ -290,7 +313,30 @@ class Daemon:
         self.emit_state()
         return True
 
+    def _on_host_paired(self, address: str):
+        """Called as soon as Windows completes SSP pairing while pairing window is open.
+
+        Windows often stops at 'Paired' without opening L2CAP HID itself; we immediately
+        close pairing and initiate the outgoing HID link so the controller connects in <1s.
+        """
+        if self.link or self.stopping.is_set():
+            return
+        name = self.adapter.device_name(address) if self.adapter else address
+        log.info("newly paired host %s (%s) — initiating HID link", name, address)
+        self.hosts.remember(address, name, self.profile.id)
+        self.target = address
+        self.auto_reconnect = True
+        if self.adapter:
+            self.adapter.close_pairing()
+        self.reconnect_now.set()
+        self.emit_state()
+
     def _open_pairing(self):
+        self.auto_reconnect = False
+        self.target = None
+        link = self.link
+        if link:
+            link.close()
         self.adapter.open_pairing(PAIRING_SECONDS)
         self.emit_state()
         return False
@@ -315,6 +361,15 @@ class Daemon:
                 ctrl.close()
                 intr.close()
                 continue
+            # When >1 connectable hosts are paired and pairing is closed, never let an
+            # unsolicited host hijack the link before the user picks which PC to use.
+            if not self.adapter.pairing_open() and len(self._connectable_hosts()) > 1:
+                if self.target is None or address.upper() != self.target.upper():
+                    log.info("ignoring unsolicited connection from %s (waiting for target %s)",
+                             address, self.target)
+                    ctrl.close()
+                    intr.close()
+                    continue
             self._start_session(ctrl, intr, address)
 
     def _reconnect_loop(self):
@@ -439,6 +494,8 @@ class Daemon:
                 GLib.idle_add(self._open_pairing)
             elif link.closed_by_host:
                 self.auto_reconnect = False
+                if len(self._connectable_hosts()) > 1:
+                    self.target = None
             self.emit_state()
 
     def _read_deck(self, link: hid.Link | usb.Link, deck: DeckController, latest: SharedInput):
