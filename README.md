@@ -157,6 +157,16 @@ powershell -ExecutionPolicy Bypass -File .\uninstall-cover-sync.ps1
 
 <br />
 
+## FAQ
+
+**How is this different from Deck As Controller?** Deck Controller runs on stock SteamOS and adds its controls directly to Gaming Mode. It does not require Decky Loader.
+
+**Which hosts have been tested?** Windows PCs. See [#5](https://github.com/yeguacelestial/deck-controller/issues/5) for using another Steam Deck as the host and [#7](https://github.com/yeguacelestial/deck-controller/issues/7) for Armada OS and DroidDeck.
+
+**Does it support gyro?** Not yet. Follow [#1](https://github.com/yeguacelestial/deck-controller/issues/1) for updates.
+
+**Does it work with Cemu?** [One user reported it working](https://www.reddit.com/r/SteamDeck/comments/1yhppfw/comment/19u0t5zvktt8h/), but no setup steps were shared in that report.
+
 ## Contributing
 
 Bug reports, ideas, and pull requests are welcome, in English or Spanish. Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open an issue or a pull request.
